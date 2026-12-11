@@ -48,15 +48,28 @@ NORM_HUB_ORDER_BTN = (0.780, 0.855, 0.825, 0.945)
 NORM_ORDER_CARDS_AREA = (0.30, 0.14, 0.98, 0.90)
 NORM_ORDER_SCROLL_CENTER = (0.64, 0.52)
 
-# 耕作小屋 & 种子仓库区域
+# 耕作小屋 & 种子仓库区域（经 2560x1440 实机校准）
 NORM_FARM_EMPTY_HINT = (0.35, 0.88, 0.65, 0.94)
 NORM_FARM_CHEST_BTN = (0.695, 0.855, 0.755, 0.955)
 NORM_FARM_SEED_MANAGE_BTN = (0.795, 0.845, 0.855, 0.955)
 NORM_SEED_WAREHOUSE_GRID = (0.24, 0.35, 0.76, 0.65)
-NORM_SEED_WAREHOUSE_CAPACITY = (0.04, 0.08, 0.45, 0.24)
-NORM_SEED_BAG_LIST = (0.04, 0.16, 0.94, 0.84)
-NORM_SEED_PUT_CONFIRM_BTN = (0.58, 0.72, 0.94, 0.96)
+NORM_SEED_BAG_BAR = (0.14, 0.82, 0.84, 0.95)
 NORM_SEED_AUTO_ADD_BTN = (0.850, 0.845, 0.918, 0.948)
+
+# 种子仓库 2×6 槽位归一化中心（用于通过 seed_slot_empty 模板精准统计已占格数）
+NORM_SEED_WAREHOUSE_COLS: tuple[float, ...] = (0.297, 0.378, 0.459, 0.541, 0.622, 0.703)
+NORM_SEED_WAREHOUSE_ROWS: tuple[float, ...] = (0.417, 0.566)
+
+# 7 种主力作物对应的纯图标模板名（种子仓库底部栏无文字，必须走 1ms 图标模板匹配）
+SEED_NAME_TO_TEMPLATE: dict[str, str] = {
+    "红茄种子": "seed_tomato",
+    "派派种子": "seed_paipai",
+    "新月薯种子": "seed_potato",
+    "金麦种子": "seed_wheat",
+    "狼椒种子": "seed_pepper",
+    "丰盈玉米种子": "seed_corn",
+    "糖心包菜种子": "seed_cabbage",
+}
 
 # 坐看云起i 家园攻略推荐种植优先级（以 40 级金料理「汉堡/炖菜」为核心，前期可把金麦移至首位）
 # 不自动放：红萝/西瓜/南瓜（不如 2★ 包菜）、月麻（无经验不买不种）、云棉（缺卡时单独放）
@@ -171,9 +184,13 @@ def open_home_hub(helper: _DailyHelper) -> bool:
         return True
 
     logger.info("[家园中枢] 通过 ESC 菜单进入家园中枢")
-    helper.press_key("esc", delay=0.4)
-    helper.click_norm(NORM_MENU_HOME_BTN, helper.wait_stable(timeout_sec=1.2), delay=0.45)
-    return _is_in_home_hub(helper.wait_stable(timeout_sec=1.6))
+    for _ in range(2):
+        helper.press_key("esc", delay=0.45)
+        esc_img = helper.wait_stable(timeout_sec=1.2)
+        if ocr_find_text(esc_img, ("家园中枢",), (0.24, 0.85, 0.36, 0.97), exclude=()):
+            helper.click_norm(NORM_MENU_HOME_BTN, esc_img, delay=0.5)
+            return _is_in_home_hub(helper.wait_stable(timeout_sec=1.6))
+    return _is_in_home_hub(helper.grab())
 
 
 class HomeDailyAction(CustomAction):
@@ -308,6 +325,16 @@ class HomeDailyAction(CustomAction):
 
         helper.press_key("esc", delay=0.6)
 
+    def _count_used_seed_slots(self, seed_img) -> int:
+        """通过统计 2×6 槽位内「待添加」空槽模板数量，精准计算当前已占格数 (0..12)。"""
+        empty_cnt = 0
+        for ry in NORM_SEED_WAREHOUSE_ROWS:
+            for cx in NORM_SEED_WAREHOUSE_COLS:
+                box = (cx - 0.024, ry + 0.028, cx + 0.024, ry + 0.070)
+                if match_template(seed_img, "seed_slot_empty", box, threshold=0.75) is not None:
+                    empty_cnt += 1
+        return 12 - empty_cnt
+
     def _refill_seed_warehouse(
         self,
         helper: _DailyHelper,
@@ -315,7 +342,7 @@ class HomeDailyAction(CustomAction):
         max_seed_slots: int,
         fallback_auto_add: bool,
     ) -> None:
-        """按自定义优先级往种子仓库投放种子，并限制总格数不超过 max_seed_slots（默认 8 格防离线不种田 Bug）。"""
+        """按自定义优先级通过图标模板往种子仓库投放种子，并限制总格数不超过 max_seed_slots（默认 8 格防不种田 Bug）。"""
         helper.click_norm(NORM_FARM_SEED_MANAGE_BTN, helper.grab(), delay=0.5)
         seed_img = helper.wait_stable(timeout_sec=1.5)
 
@@ -325,49 +352,44 @@ class HomeDailyAction(CustomAction):
             helper.press_key("esc", delay=0.6)
             return
 
-        # 尝试识别仓库当前已占格数（如 4/12），确保总格数不超过 max_seed_slots
-        cap_texts = ocr_roi_texts(seed_img, norm_to_rect(seed_img, NORM_SEED_WAREHOUSE_CAPACITY))
-        used_slots = 0
-        for txt in cap_texts:
-            prog = parse_slot_progress(txt)
-            if prog and 1 <= prog[1] <= 24:
-                used_slots = prog[0]
-                logger.info("[家园中枢:种子仓库] 当前占用 %d/%d 格，安全上限 %d 格", prog[0], prog[1], max_seed_slots)
-                break
-
+        used_slots = self._count_used_seed_slots(seed_img)
         quota = max(0, max_seed_slots - used_slots)
+        logger.info("[家园中枢:种子仓库] 当前占用 %d/12 格，安全上限 %d 格，可补 %d 格", used_slots, max_seed_slots, quota)
         if quota <= 0:
             logger.info("[家园中枢:种子仓库] 已达安全格数上限(%d 格，防 12 格塞满不种田 Bug)，跳过添种", max_seed_slots)
             helper.press_key("esc", delay=0.6)
             return
 
         added = 0
-        for seed_name in seed_priority:
+        for scroll_pass in range(2):
             if added >= quota or helper.stopping():
                 break
-            cur = helper.grab()
-            short = seed_name.replace("种子", "")
-            hit = ocr_find_text(cur, (seed_name, short), NORM_SEED_BAG_LIST, exclude=("已放入", "售罄"))
-            if not hit:
-                continue
-            logger.info("[家园中枢:种子仓库] 按优先级放入 [%s] (%d/%d)", hit[0], added + 1, quota)
-            helper.click(*hit[1], delay=0.45)
-            # 若弹出数量/确认按钮（MAX / 放入 / 添加 / 确认），顺手确认
-            confirm_img = helper.grab()
-            max_hit = ocr_find_text(confirm_img, ("MAX", "最大"), NORM_SEED_PUT_CONFIRM_BTN, exclude=())
-            if max_hit:
-                helper.click(*max_hit[1], delay=0.3)
-                confirm_img = helper.grab()
-            put_hit = ocr_find_text(confirm_img, ("放入", "添加", "确认", "确定"), NORM_SEED_PUT_CONFIRM_BTN, exclude=("一键添加",))
-            if put_hit:
-                helper.click(*put_hit[1], delay=0.45)
-            added += 1
+            for seed_name in seed_priority:
+                if added >= quota or helper.stopping():
+                    break
+                tpl_name = SEED_NAME_TO_TEMPLATE.get(seed_name)
+                if not tpl_name:
+                    continue
+                cur = helper.grab()
+                hit = match_template(cur, tpl_name, NORM_SEED_BAG_BAR, threshold=0.62)
+                if not hit:
+                    continue
+                logger.info("[家园中枢:种子仓库] 图标命中 [%s] (score=%.2f)，点击放入 (%d/%d)", seed_name, hit[0], added + 1, quota)
+                helper.click(*hit[1], delay=0.45)
+                added += 1
+
+            if added < quota and scroll_pass == 0 and not helper.stopping():
+                cur = helper.grab()
+                h, w = cur.shape[:2]
+                y = int(0.885 * h)
+                helper.controller.post_swipe(int(0.75 * w), y, int(0.25 * w), y, 350).wait()
+                time.sleep(0.45)
 
         if added == 0 and fallback_auto_add and not helper.stopping():
             logger.info("[家园中枢:种子仓库] 优先级列表未命中可放种子，按配置回退到一键添加")
             self._click_seed_auto_add(helper, helper.grab())
         else:
-            logger.info("[家园中枢:种子仓库] 本次按优先级投放完成，共放入 %d 种（上限 %d 格）", added, max_seed_slots)
+            logger.info("[家园中枢:种子仓库] 本次按优先级投放完成，共放入 %d 格（上限 %d 格）", added, max_seed_slots)
 
         helper.press_key("esc", delay=0.6)
 
