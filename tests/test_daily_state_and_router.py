@@ -65,6 +65,44 @@ def test_alas_compute_next_run_and_loop(tmp_path: Path) -> None:
     assert runner.get_status()["running"] is False
 
 
+def test_non_intrusive_wait_for_manual_ui(tmp_path: Path) -> None:
+    import time
+
+    runner = QueueRunner(config_path=tmp_path / "cfg_ni.json", daily_state_path=tmp_path / "daily_ni.json")
+    cfg = runner.get_config()
+    cfg.controller = "mock"
+    cfg.dry_run = True
+    cfg.show_overlay = False
+    cfg.wait_for_manual_ui = True
+    for t in cfg.tasks:
+        t.enabled = t.id == "HomeDaily"
+        t.schedule_mode = "interval"
+        t.interval_minutes = 60
+        t.next_run = 0.0
+    runner.update_config(cfg.to_dict())
+
+    # MockController 截屏为黑屏，未处于家园中枢界面，因此应一直停留在 ready_wait 绝不抢跑
+    assert runner.start_loop(blocking=False) is True
+    deadline = time.time() + 10.0
+    saw_ready_wait = False
+    while time.time() < deadline:
+        st = runner.get_status()
+        if st["loop_state"] == "ready_wait" and st["ready_wait_tasks"]:
+            assert st["ready_wait_tasks"][0]["id"] == "HomeDaily"
+            assert st["ready_wait_tasks"][0]["ui_hint"] == "家园中枢"
+            assert st["task_statuses"]["HomeDaily"] == "pending"
+            saw_ready_wait = True
+            break
+        time.sleep(0.15)
+    runner.stop()
+    assert saw_ready_wait is True
+
+    end_deadline = time.time() + 5.0
+    while time.time() < end_deadline and runner.get_status()["running"]:
+        time.sleep(0.1)
+    assert runner.get_status()["running"] is False
+
+
 def test_seed_strategy_defaults_follow_guide() -> None:
     # 栗栗花小铺默认买光除月麻外的全部 11 种
     assert "月麻种子" not in DEFAULT_BUY_SEEDS

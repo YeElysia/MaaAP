@@ -19,6 +19,7 @@ from maa_ap.daily_state import DailyStateStore
 from maa_ap.gui.overlay import GameOverlayHUD
 from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY
 from maa_ap.tasks.seed_shop import DEFAULT_BUY_SEEDS
+from maa_ap.ui_trigger import TASK_TRIGGER_UI_HINT, is_task_ui_ready
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class QueueConfig:
     dry_run: bool = False
     debug: bool = False
     skip_completed_today: bool = True
+    wait_for_manual_ui: bool = False
     show_overlay: bool = True
     overlay_position: str = "top_center"
     tasks: list[TaskQueueItem] = field(default_factory=list)
@@ -68,6 +70,7 @@ class QueueConfig:
             "dry_run": self.dry_run,
             "debug": self.debug,
             "skip_completed_today": self.skip_completed_today,
+            "wait_for_manual_ui": self.wait_for_manual_ui,
             "show_overlay": self.show_overlay,
             "overlay_position": self.overlay_position,
             "tasks": [asdict(t) for t in self.tasks],
@@ -113,6 +116,7 @@ class QueueConfig:
             dry_run=bool(data.get("dry_run", False)),
             debug=bool(data.get("debug", False)),
             skip_completed_today=bool(data.get("skip_completed_today", True)),
+            wait_for_manual_ui=bool(data.get("wait_for_manual_ui", False)),
             show_overlay=bool(data.get("show_overlay", True)),
             overlay_position=str(data.get("overlay_position", "top_center")),
             tasks=tasks,
@@ -308,7 +312,8 @@ class QueueRunner:
 
         self._running = False
         self._loop_mode = False
-        self._loop_state = "idle"  # idle | running | waiting
+        self._loop_state = "idle"  # idle | running | waiting | ready_wait
+        self._ready_wait_tasks: list[dict[str, str]] = []
         self._next_wake_task_id: str | None = None
         self._next_wake_task_name: str | None = None
         self._next_wake_at: float | None = None
@@ -349,6 +354,7 @@ class QueueRunner:
                 "running": self._running,
                 "loop_mode": self._loop_mode,
                 "loop_state": self._loop_state,
+                "ready_wait_tasks": list(self._ready_wait_tasks),
                 "next_wake_task_id": self._next_wake_task_id,
                 "next_wake_task_name": self._next_wake_task_name,
                 "next_wake_at": self._next_wake_at,
@@ -514,8 +520,22 @@ class QueueRunner:
 
                 due_tasks = [t for t in schedulable if t.next_run <= now_ts]
                 if due_tasks:
+                    if cfg.wait_for_manual_ui:
+                        matched = self._wait_until_user_opens_ui(cfg, due_tasks, hud)
+                        if matched is None:
+                            continue
+                        with self._lock:
+                            self._loop_state = "running"
+                            self._ready_wait_tasks = []
+                            self._next_wake_task_id = None
+                            self._next_wake_task_name = None
+                            self._next_wake_at = None
+                        self._execute_batch(cfg, [matched], update_schedule=True, hud=hud)
+                        continue
+
                     with self._lock:
                         self._loop_state = "running"
+                        self._ready_wait_tasks = []
                         self._next_wake_task_id = None
                         self._next_wake_task_name = None
                         self._next_wake_at = None
@@ -563,6 +583,7 @@ class QueueRunner:
                 self._running = False
                 self._loop_mode = False
                 self._loop_state = "idle"
+                self._ready_wait_tasks = []
                 self._next_wake_task_id = None
                 self._next_wake_task_name = None
                 self._next_wake_at = None
@@ -570,6 +591,71 @@ class QueueRunner:
                 self._finished_at = time.time()
             root_logger.removeHandler(self._log_handler)
             root_logger.setLevel(prev_level)
+
+    def _wait_until_user_opens_ui(
+        self,
+        cfg: QueueConfig,
+        due_tasks: list[TaskQueueItem],
+        hud: GameOverlayHUD | None,
+    ) -> TaskQueueItem | None:
+        """无打扰模式：静默截屏监听，直到玩家手动切到任一到期任务的对应界面才触发执行。"""
+        hints = [
+            {
+                "id": t.id,
+                "name": t.name,
+                "ui_hint": TASK_TRIGGER_UI_HINT.get(t.id, "对应界面"),
+            }
+            for t in due_tasks
+        ]
+        with self._lock:
+            self._loop_state = "ready_wait"
+            self._ready_wait_tasks = hints
+            self._current_task_id = None
+
+        first = hints[0]
+        logger.info(
+            "[无打扰模式] %d 项任务已到期，等待手动切至对应界面（如「%s」-> %s），不抢键鼠",
+            len(due_tasks),
+            first["ui_hint"],
+            first["name"],
+        )
+        if hud is not None:
+            hud.update(
+                title=f"MaaAP · {len(due_tasks)} 项待执行（等你切屏）",
+                detail=f"切至「{first['ui_hint']}」自动运行: {first['name']}",
+                accent="#f59e0b",
+            )
+
+        ctrl = create_controller(
+            kind=cfg.controller,
+            window_keyword=cfg.window_keyword,
+            adb_address=cfg.adb_address or None,
+            dry_run=True,  # 只读截屏监听，绝不发送任何键鼠输入
+        )
+        try:
+            conn = ctrl.post_connection().wait()
+            if not conn.succeeded:
+                time.sleep(1.5)
+                return None
+            ctrl.set_screenshot_use_raw_size(True)
+            self._wake_event.clear()
+            while not self._stop_requested:
+                img = ctrl.post_screencap().wait().get()
+                if img is not None:
+                    for item in due_tasks:
+                        if is_task_ui_ready(item.id, img):
+                            logger.info(
+                                "[无打扰模式] 检测到已切入「%s」界面，立即自动接管执行: %s",
+                                TASK_TRIGGER_UI_HINT.get(item.id, item.id),
+                                item.name,
+                            )
+                            return item
+                if self._wake_event.wait(timeout=1.2):
+                    return None
+        finally:
+            if hasattr(ctrl, "close"):
+                ctrl.close()
+        return None
 
     def _execute_batch(
         self,

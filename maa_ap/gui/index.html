@@ -622,6 +622,10 @@
         <span style="font-size:11px;color:var(--muted)" id="elapsedText">--</span>
       </div>
       <div class="current-task-hint" id="currentTaskText">点击下方启动按顺序执行</div>
+      <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-2);cursor:pointer">
+        <span title="任务到期时不抢键鼠，等你手动切到对应界面再自动接管">无打扰（切屏再跑）</span>
+        <span class="switch"><input type="checkbox" id="qWaitManual" onchange="syncQuickWaitManual()" /><span class="slider"></span></span>
+      </label>
       <div class="ctrl-actions">
         <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 单次运行</button>
         <button id="btnLoop" class="btn-primary" style="background:var(--ok);border-color:var(--ok)" onclick="startLoop()">⟳ 自动循环</button>
@@ -762,6 +766,10 @@
             </div>
             <div class="panel-body">
               <div class="form-grid">
+                <label class="field-toggle">
+                  <span>无打扰模式（仅计时，检测到手动切至对应界面再运行）</span>
+                  <span class="switch"><input type="checkbox" id="gWaitManual" onchange="syncGlobal()" /><span class="slider"></span></span>
+                </label>
                 <label class="field-toggle">
                   <span>游戏画面空白处显示悬浮提示窗（OSD）</span>
                   <span class="switch"><input type="checkbox" id="gShowOverlay" onchange="syncGlobal()" /><span class="slider"></span></span>
@@ -958,6 +966,8 @@ function renderAll() {
   document.getElementById("gAdb").value = cfg.adb_address || "";
   document.getElementById("gShowOverlay").checked = cfg.show_overlay !== false;
   document.getElementById("gOverlayPos").value = cfg.overlay_position || "top_center";
+  document.getElementById("gWaitManual").checked = !!cfg.wait_for_manual_ui;
+  document.getElementById("qWaitManual").checked = !!cfg.wait_for_manual_ui;
   document.getElementById("gSkipToday").checked = cfg.skip_completed_today !== false;
   document.getElementById("gDryRun").checked = !!cfg.dry_run;
   document.getElementById("gDebug").checked = !!cfg.debug;
@@ -1216,10 +1226,19 @@ function renderParams() {
   });
 }
 
+function syncQuickWaitManual() {
+  const checked = document.getElementById("qWaitManual").checked;
+  cfg.wait_for_manual_ui = checked;
+  document.getElementById("gWaitManual").checked = checked;
+  markDirty(true);
+}
+
 function syncGlobal() {
   cfg.controller = document.getElementById("gController").value;
   cfg.window_keyword = document.getElementById("gKeyword").value;
   cfg.adb_address = document.getElementById("gAdb").value;
+  cfg.wait_for_manual_ui = document.getElementById("gWaitManual").checked;
+  document.getElementById("qWaitManual").checked = cfg.wait_for_manual_ui;
   cfg.show_overlay = document.getElementById("gShowOverlay").checked;
   cfg.overlay_position = document.getElementById("gOverlayPos").value;
   cfg.skip_completed_today = document.getElementById("gSkipToday").checked;
@@ -1394,6 +1413,7 @@ async function pollStatus() {
     document.getElementById("btnResetDaily").disabled = isRunning;
     document.getElementById("btnStop").disabled = !isRunning;
 
+    const readyWait = st.ready_wait_tasks || [];
     const dot = document.getElementById("stateDot");
     const badge = document.getElementById("runStateBadge");
     if (!isRunning) {
@@ -1402,6 +1422,9 @@ async function pollStatus() {
     } else if (st.stop_requested) {
       dot.className = "dot stopping";
       badge.textContent = "正在停止...";
+    } else if (isLoopMode && loopState === "ready_wait") {
+      dot.className = "dot stopping";
+      badge.textContent = `待切屏 (${readyWait.length} 项)`;
     } else if (isLoopMode && loopState === "waiting") {
       dot.className = "dot";
       badge.textContent = "循环待机中";
@@ -1410,7 +1433,9 @@ async function pollStatus() {
       badge.textContent = isLoopMode ? "自动循环中" : "运行中";
     }
 
-    if (isLoopMode && loopState === "waiting" && nextWakeAt) {
+    if (isLoopMode && loopState === "ready_wait") {
+      document.getElementById("elapsedText").textContent = "已到期";
+    } else if (isLoopMode && loopState === "waiting" && nextWakeAt) {
       const rem = Math.max(0, nextWakeAt - Date.now() / 1000);
       document.getElementById("elapsedText").textContent = "还剩 " + formatElapsed(rem);
     } else if (isRunning && startedAt) {
@@ -1424,6 +1449,8 @@ async function pollStatus() {
     const curTask = cfg && currentTaskId ? cfg.tasks.find(t => t.id === currentTaskId) : null;
     if (curTask) {
       document.getElementById("currentTaskText").textContent = `当前：${curTask.name}`;
+    } else if (isLoopMode && loopState === "ready_wait" && readyWait.length) {
+      document.getElementById("currentTaskText").textContent = `切至「${readyWait[0].ui_hint}」运行：${readyWait[0].name}`;
     } else if (isLoopMode && loopState === "waiting" && nextWakeName) {
       document.getElementById("currentTaskText").textContent = `下一个：${nextWakeName}`;
     } else {
