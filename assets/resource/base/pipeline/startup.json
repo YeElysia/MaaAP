@@ -1,0 +1,10 @@
+{
+  "ReturnHomeMenu": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "LogMarker",
+    "custom_action_param": {
+      "message": "[骨架占位] 全局回主界面路由（待补充主界面特征模板与 ESC 退出循环）"
+    }
+  }
+}

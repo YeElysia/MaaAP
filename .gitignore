@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# MaaFramework runtime debug logs & screenshots
+debug/
+*.log
+
+# Local user configs / temporary captures
+local_config.json
+captures/

@@ -1,0 +1,17 @@
+{
+  "MillAuto": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "MillAuto",
+    "custom_action_param": {
+      "collect_threshold": 3,
+      "buffer_sec": 2.0,
+      "qualities": [1, 2, 3, 4, 5],
+      "start_recipe": "新月薯泥",
+      "empty_sleep": 60.0,
+      "stop_when_empty": false,
+      "keep_awake": true,
+      "dry_run": false
+    }
+  }
+}
