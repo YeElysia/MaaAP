@@ -1,52 +1,105 @@
+<div align="center">
+
 # MaaAP
 
-基于 [**MaaFramework**](https://github.com/MaaXYZ/MaaFramework) 的《蓝色星原：旅谣》（Azur Promilia）跨平台**纯视觉自动化助手**。
+**基于 MaaFramework 的《蓝色星原：旅谣》跨平台纯视觉自动化助手**
+
+<p align="center">
+  <a href="#-功能列表">功能列表</a> ·
+  <a href="#-快速上手">快速上手</a> ·
+  <a href="#-架构与目录">架构与目录</a> ·
+  <a href="#-路线图">路线图</a> ·
+  <a href="CONTRIBUTING.md">贡献指南</a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Linux%20Hyprland%20%7C%20Cross--Platform-0078D6?logo=linux" alt="Platform" />
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Engine-MaaFramework%206.0-success" alt="MaaFramework" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="License" /></a>
+</p>
+
+</div>
+
+---
+
+## ⚠️ 免责声明与合规底线
 
 > [!IMPORTANT]
-> **合规与安全声明**
-> - 本项目**完全免费且以 AGPL-3.0-only 开源**，严禁任何形式的倒卖、闭源打包或商业代练。
-> - 本项目为**纯外部计算机视觉 + 模拟输入**工具：**不注入游戏进程、不读写游戏内存、不修改客户端文件、不 Hook 任何游戏或图形函数、不绕过任何反作弊机制**。
-> - 本项目不内置任何解包游戏数据表或游戏版权原图，仅使用极少量自采 UI 局部特征模板。
-> - 使用任何第三方自动化工具仍可能违反游戏用户协议，请自行评估并承担风险。
+> **纯外部视觉方案，零侵入保证**
+> - 本项目完全免费且以 [**AGPL-3.0-only**](LICENSE) 开源，严禁任何形式的倒卖、闭源打包或商业代练。
+> - 本项目通过「截屏 → 图像识别 / OCR → 模拟键鼠输入」与游戏交互，**不注入游戏进程、不读写游戏内存、不修改游戏文件、不 Hook 任何图形或游戏函数、不绕过任何反作弊机制**。
+> - 本项目不内置解包游戏数据表或版权原图，仅包含少量用于识别的自采局部 UI 切片。
 
-## ✨ 特性
+> [!WARNING]
+> 使用任何第三方自动化工具均可能违反游戏用户协议，请充分了解并自愿承担使用风险。本项目仅供个人学习与技术交流使用。
 
-- **MaaFramework 驱动**：声明式 JSON Pipeline 状态机 + 自定义 Python Action/Recognition 混编，方便社区协作扩展日常任务。
-- **Linux 原生支持**：内置 `HyprlandUInputController`（`hyprctl` + `grim` 截屏 + `/dev/uinput` 虚拟键鼠），同时架构上预留 Windows / ADB 控制器扩展能力，所有 Pipeline 资产跨平台复用。
-- **无轮询定时磨坊（已可用）**：`MillAuto` 通过 RapidOCR 读取预计制作时间与队列倒计时，等待期间 **0 截屏、0 OCR、0 鼠标操作**，到点批量收菜补单，材料不足自动切换 1~5 星品质并顺延配方。
-- **日常一条龙骨架（持续完善中）**：已搭建 `DailyRoutine`（邮件、商城、家园、日常委托、活跃领奖）与 `ReturnHomeMenu` Pipeline 骨架，欢迎 PR 补充模板与节点。
+---
 
-## 🚀 快速开始（Linux / Hyprland）
+## ✨ 核心特性
 
-### 1. 环境准备
+- **MaaFramework 引擎驱动**：采用声明式 JSON Pipeline 状态机与 Python `CustomAction` 混编，界面微调无需重写大量流程代码，天然支持跨平台控制器复用。
+- **Linux Hyprland 原生支持**：内置 `HyprlandUInputController`（自动发现 `HYPRLAND_INSTANCE_SIGNATURE` 与 `WAYLAND_DISPLAY`，使用 `grim` 截屏 + `/dev/uinput` 虚拟键鼠，自带截屏超时保护与防熄屏保活）。
+- **无轮询定时磨坊**：通过 `RapidOCR` 读取预计制作时间与队列倒计时，等待期间 **0 截屏、0 OCR、0 鼠标操作**，到点批量收菜补单；原料不足自动扫描并切换 1～5 星品质，全部磨完自动顺延下一配方。
+- **实机验证的日常收菜**：支持从标题页「开始旅程」进入、自动退出二级菜单回主界面，按顺序完成邮件、商城免费礼盒、日常/周常活跃与大月卡一键领奖。
 
-- Python 3.11+（推荐配合 `uv`）
-- Hyprland 桌面环境、`grim`、以及当前用户对 `/dev/uinput` 的读写权限
+---
+
+## 📋 功能列表
+
+| 任务入口 (`--task`) | 状态 | 说明 |
+| --- | :---: | --- |
+| **`MillAuto`** | ✅ 已可用 | 磨坊无轮询定时收菜与自动补单，自动切换 1～5 星品质与配方 |
+| **`DailyRoutine`** | ✅ 实机跑通 | 日常收菜一条龙：回主界面 → 邮件一键领取/删已读 → 商城免费礼盒 → 日常/周常活跃 → 大月卡任务与奖励 |
+| **`ReturnHomeMenu`** | ✅ 实机跑通 | 自动点击标题页「开始旅程」、关闭领奖弹窗并按 `ESC` 回到主界面 |
+| **家园日常扩展** | 🚧 规划中 | 建筑/牧场一键收取、孵化桩、餐桌喂饭与农田自动补种 |
+| **委托与体力本** | 🚧 规划中 | 每日委托与体力消耗（配合游戏内自动战斗） |
+
+---
+
+## 🚀 快速上手
+
+### 1. 环境要求（Linux / Hyprland）
+
+- Python 3.11+（推荐 [`uv`](https://docs.astral.sh/uv/)）
+- Hyprland 桌面环境与 `grim`
+- 当前用户具备 `/dev/uinput` 读写权限
+
+### 2. 安装
 
 ```bash
-git clone <your-repo-url> MaaAP
+git clone https://github.com/YeElysia/MaaAP.git
 cd MaaAP
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
-### 2. 运行任务
+### 3. 运行示例
 
 ```bash
-# 查看帮助
+# 查看全部命令行参数
 .venv/bin/maa-ap --help
 
-# 试运行磨坊任务（只识别不点击）
-.venv/bin/maa-ap --task MillAuto --dry-run
+# 执行日常收菜一条龙（建议先加 --dry-run 试跑确认识别）
+.venv/bin/maa-ap --task DailyRoutine --dry-run
+.venv/bin/maa-ap --task DailyRoutine
 
-# 正式运行磨坊自动生产
+# 执行磨坊自动收菜与生产
 .venv/bin/maa-ap --task MillAuto --start-recipe 新月薯泥 --qualities 1,2,3,4,5
 
 # 离线烟雾测试（无需启动游戏）
-.venv/bin/maa-ap --controller mock --task DailyRoutine
+.venv/bin/maa-ap --controller mock --task DailyRoutine --dry-run
 ```
 
-## 🗂️ 项目结构
+> [!TIP]
+> 若系统环境注入了 ROS 等外部 `PYTHONPATH` 导致 `pytest` 自动加载无关插件，运行测试时请清空 `PYTHONPATH`：
+> ```bash
+> PYTHONPATH="" .venv/bin/pytest -v
+> ```
+
+---
+
+## 🗂️ 架构与目录
 
 ```text
 MaaAP/
@@ -55,28 +108,36 @@ MaaAP/
 │   └── pipeline/               # MaaFramework 声明式任务流（mill.json / daily.json / startup.json）
 ├── maa_ap/
 │   ├── app.py                  # MaaFramework Resource / Controller / Tasker 组装
-│   ├── cli.py                  # CLI 入口
+│   ├── cli.py                  # 命令行入口（maa-ap）
 │   ├── controllers/            # 控制器后端（Hyprland + uinput / Mock）
-│   ├── vision/                 # OCR 与文本解析工具
-│   └── tasks/                  # 自定义 Action / Recognition（磨坊、通用日志等）
-└── tests/                      # 单元测试与 MaaFramework 离线烟雾测试
+│   ├── vision/                 # RapidOCR 懒加载与中文时长/进度解析
+│   └── tasks/                  # 自定义 Action（磨坊、日常收菜、全局回主界面）
+├── tests/                      # 单元测试与 MaaFramework 离线端到端测试
+├── NOTICE                      # 第三方开源组件与参考项目许可声明
+└── CONTRIBUTING.md             # 贡献规范与合规底线
 ```
+
+---
 
 ## 🗺️ 路线图
 
-- [x] Linux Hyprland + `uinput` 自定义控制器（支持自动发现 `HYPRLAND_INSTANCE_SIGNATURE` 与 `WAYLAND_DISPLAY`）
+- [x] Linux Hyprland + `/dev/uinput` 自定义控制器（支持自动发现图形环境变量与截屏超时保护）
 - [x] `MillAuto` 磨坊无轮询定时收菜与自动补单
-- [x] `DailyRoutine` 核心日常收菜（回主界面 → 邮件一键领取/删已读 → 商城免费礼盒 → 日常/周常活跃 → 大月卡任务与奖励）
-- [ ] 家园扩展模块（餐桌、孵化桩、牧场、农田自动浇水补种）
-- [ ] 每日委托与体力本自动战斗
+- [x] `DailyRoutine` 日常收菜一条龙与 `ReturnHomeMenu` 全局路由（已实机验证）
+- [ ] 家园日常扩展（建筑/牧场收取、孵化桩、餐桌、农田浇水补种）
+- [ ] 每日委托与体力本自动化
 - [ ] Windows (`Win32Controller`) 与安卓 (`AdbController`) 入口适配
 
-## 🙏 鸣谢与参考说明
+---
 
-- [**MaaFramework**](https://github.com/MaaXYZ/MaaFramework)（LGPL-3.0）：核心跨平台视觉自动化框架与 Pipeline 引擎。
-- [**ok-ap**](https://github.com/longer-sausage/ok-ap)（AGPL-3.0）：`maa_ap/tasks/daily.py` 中的日常收菜流程顺序（邮件 → 商城免费礼盒 → 日常/周常活跃 → 大月卡）、快捷键映射（`ESC`/`F2`/`F4`/`F5`/`F6`）与界面归一化坐标区域参考自该开源项目，详见 [`NOTICE`](NOTICE)。
-- [**RapidOCR**](https://github.com/RapidAI/RapidOCR)（Apache-2.0）与 [**OpenCV**](https://github.com/opencv/opencv)（Apache-2.0）：本地 OCR 与图像处理支持。
+## 🙏 鸣谢与参考
+
+- [**MaaFramework**](https://github.com/MaaXYZ/MaaFramework)（LGPL-3.0）— 核心跨平台视觉自动化框架与 Pipeline 引擎。
+- [**ok-ap**](https://github.com/longer-sausage/ok-ap)（AGPL-3.0）— `maa_ap/tasks/daily.py` 中的日常收菜流程顺序（邮件 → 商城免费礼盒 → 日常/周常活跃 → 大月卡）、快捷键映射（`ESC`/`F2`/`F4`/`F5`/`F6`）与界面归一化坐标区域参考自该开源项目，详见 [`NOTICE`](NOTICE)。
+- [**RapidOCR**](https://github.com/RapidAI/RapidOCR)（Apache-2.0）与 [**OpenCV**](https://github.com/opencv/opencv)（Apache-2.0）— 本地 ONNX OCR 与图像处理支持。
+
+---
 
 ## 📄 开源协议
 
-本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE) 开源，完整第三方许可声明见 [`NOTICE`](NOTICE)。
+本项目基于 [**GNU Affero General Public License v3.0（AGPL-3.0-only）**](LICENSE) 分发，第三方许可声明见 [`NOTICE`](NOTICE)。

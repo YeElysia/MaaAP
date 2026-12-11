@@ -58,8 +58,9 @@ def ocr_find_text(
     img: np.ndarray,
     keywords: tuple[str, ...],
     norm_box: tuple[float, float, float, float] = NORM_FULL_SCREEN,
+    exclude: tuple[str, ...] = ("已领取", "已领", "已购买", "已售罄", "级可领取"),
 ) -> tuple[str, tuple[int, int]] | None:
-    """在归一化区域内执行 OCR，返回首个命中关键词的 (文本, 全图中心坐标)。"""
+    """在归一化区域内执行 OCR，返回首个命中关键词且未命中排除词的 (文本, 全图中心坐标)。"""
     x1, y1, x2, y2 = norm_to_rect(img, norm_box)
     patch = img[y1:y2, x1:x2]
     res, _ = get_ocr_engine()(patch)
@@ -67,6 +68,8 @@ def ocr_find_text(
         return None
     for box, text, _score in res:
         cleaned = str(text).replace(" ", "")
+        if exclude and any(ex in cleaned for ex in exclude):
+            continue
         if any(kw in cleaned for kw in keywords):
             xs = [pt[0] for pt in box]
             ys = [pt[1] for pt in box]
@@ -144,6 +147,27 @@ class _DailyHelper:
             return True
         return False
 
+    def ensure_main_screen(self, max_steps: int = 4) -> None:
+        """关闭弹窗并按 ESC 回到大世界/主界面，避免上一子任务残留界面导致快捷键失效。"""
+        for step in range(max_steps):
+            if self.stopping():
+                break
+            img = self.grab()
+            if self.dismiss_claim_popup(img):
+                continue
+            in_sub_ui = ocr_find_text(
+                img,
+                ("全部领取", "邮件", "商城", "活跃", "委托", "通行证", "纪行", "设置", "背包", "日常活跃", "周常活跃"),
+                (0.0, 0.0, 1.0, 0.25),
+                exclude=(),
+            )
+            if not in_sub_ui:
+                return
+            logger.info("回到主界面: 检测到 [%s]，按 ESC (step=%d)", in_sub_ui[0], step + 1)
+            self.press_key("esc", delay=0.55)
+            if self.dry_run:
+                break
+
 
 class ReturnHomeAction(CustomAction):
     """尝试关闭弹窗并按 ESC 回到大世界/主界面。"""
@@ -158,6 +182,13 @@ class ReturnHomeAction(CustomAction):
             if helper.stopping():
                 break
             img = helper.grab()
+            start_btn = ocr_find_text(img, ("开始旅程", "进入游戏"), (0.35, 0.72, 0.65, 0.90))
+            if start_btn:
+                logger.info("检测到标题界面 [%s]，点击进入游戏", start_btn[0])
+                helper.click(*start_btn[1], delay=1.0)
+                if dry_run:
+                    break
+                continue
             if helper.dismiss_claim_popup(img):
                 continue
             # 检查是否已在菜单或二级界面（含“返回”“关闭”“商城”“邮件”“活跃”等）
@@ -186,12 +217,16 @@ class DailyClaimAction(CustomAction):
 
         if cfg.claim_mail and not helper.stopping():
             self._claim_mail(helper, delete_read=cfg.delete_read_mail)
+            helper.ensure_main_screen()
         if cfg.claim_shop and not helper.stopping():
             self._claim_shop(helper)
+            helper.ensure_main_screen()
         if cfg.claim_active and not helper.stopping():
             self._claim_active(helper)
+            helper.ensure_main_screen()
         if cfg.claim_battle_pass and not helper.stopping():
             self._claim_battle_pass(helper)
+            helper.ensure_main_screen()
 
         logger.info("每日收菜流程结束")
         return CustomAction.RunResult(success=True)
