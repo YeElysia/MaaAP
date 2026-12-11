@@ -25,6 +25,7 @@ from maa.custom_action import CustomAction
 from maa_ap.controllers.hyprland_uinput import get_hyprland_cursor_pos
 from maa_ap.tasks.daily import _DailyHelper, ocr_find_text
 from maa_ap.tasks.home import NORM_BUILDING_GRID, NORM_HUB_BUILDING_MANAGE_BTN, open_home_hub
+from maa_ap.vision.fast import match_template
 from maa_ap.vision.ocr import (
     fmt_duration,
     get_ocr_engine,
@@ -247,19 +248,40 @@ class _MillSession:
             time.sleep(min(0.5, rem))
 
     def _try_open_mill_from_hub(self) -> bool:
-        """通过「家园中枢 → 建筑管理 → 磨坊」远程打开磨坊界面，无需角色站到磨坊前。"""
+        """通过「家园中枢 → 建筑管理 → 磨坊」远程打开磨坊界面（支持待收取横幅覆盖时的石磨图标匹配）。"""
         helper = _DailyHelper(self.context, dry_run=self.cfg.dry_run)
         if not open_home_hub(helper):
             return False
-        helper.click_norm(NORM_HUB_BUILDING_MANAGE_BTN, helper.grab(), delay=0.9)
-        hit = ocr_find_text(helper.grab(), ("磨坊",), NORM_BUILDING_GRID, exclude=())
-        if not hit:
-            logger.warning("[磨坊] 在建筑管理中未检测到「磨坊」卡片")
-            helper.press_key("esc", delay=0.5)
-            return False
-        logger.info("[磨坊] 从家园中枢建筑管理远程打开磨坊 (%d, %d)", hit[1][0], hit[1][1] + 90)
-        helper.click(hit[1][0], hit[1][1] + 90, delay=1.0)
-        return self._is_mill_screen(self._grab())
+        helper.click_norm(NORM_HUB_BUILDING_MANAGE_BTN, helper.grab(), delay=0.6)
+        img = helper.wait_stable(timeout_sec=1.5)
+
+        for scroll_pass in range(2):
+            # 优先 1ms 石磨本体图标匹配（即使底部「磨坊」文字被「待收取」横幅盖住也能精准命中）
+            icon_hit = match_template(img, "building_mill_icon", NORM_BUILDING_GRID, threshold=0.72)
+            if icon_hit:
+                logger.info(
+                    "[磨坊] 图标模板命中磨坊建筑 (score=%.2f) @ %s，点击进入",
+                    icon_hit[0],
+                    icon_hit[1],
+                )
+                helper.click(icon_hit[1][0], icon_hit[1][1], delay=1.0)
+                return self._is_mill_screen(self._grab())
+
+            ocr_hit = ocr_find_text(img, ("磨坊",), NORM_BUILDING_GRID, exclude=())
+            if ocr_hit:
+                logger.info("[磨坊] OCR 命中「磨坊」卡片 (%d, %d)，点击进入", ocr_hit[1][0], ocr_hit[1][1] - 40)
+                helper.click(ocr_hit[1][0], ocr_hit[1][1] - 40, delay=1.0)
+                return self._is_mill_screen(self._grab())
+
+            if scroll_pass == 0:
+                h, w = img.shape[:2]
+                helper.controller.post_swipe(int(0.45 * w), int(0.70 * h), int(0.45 * w), int(0.30 * h), 350).wait()
+                time.sleep(0.5)
+                img = helper.grab()
+
+        logger.warning("[磨坊] 在建筑管理中未检测到磨坊图标或文字")
+        helper.press_key("esc", delay=0.5)
+        return False
 
     def _is_mill_screen(self, img: np.ndarray) -> bool:
         return _match_score(img, ROI_MAX_BTN, self.tpl_max) >= MATCH_THRESHOLD

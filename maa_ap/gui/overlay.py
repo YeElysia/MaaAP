@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,24 +19,28 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_HUD_QML_PATH = Path(__file__).resolve().parent / "hud.qml"
 
 
-def _detect_game_window_info(window_keyword: str = "azurpromilia") -> tuple[int, int, int, int, int | None] | None:
-    """在 Hyprland 下定位游戏窗口 (x, y, w, h, workspace_id)，失败则返回 None。"""
+def _detect_game_window_info(window_keyword: str = "azurpromilia") -> tuple[int, int, int, int, str] | None:
+    """在 Hyprland 下定位游戏窗口 (x, y, w, h, monitor_name)，失败则返回 None。"""
     try:
         from maa_ap.controllers.hyprland_uinput import _hyprland_env
 
         env = _hyprland_env()
         out = subprocess.check_output(["hyprctl", "clients", "-j"], env=env, text=True, timeout=2.0)
         clients = json.loads(out)
+        monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], env=env, text=True, timeout=2.0))
+        mon_map = {int(m["id"]): str(m["name"]) for m in monitors if "id" in m and "name" in m}
         kw = window_keyword.lower()
         for c in clients:
             hay = f"{c.get('class', '')} {c.get('initialClass', '')} {c.get('title', '')}".lower()
             if kw in hay:
                 ax, ay = c.get("at", [0, 0])
                 sw, sh = c.get("size", [1920, 1080])
-                ws = (c.get("workspace") or {}).get("id")
-                return int(ax), int(ay), int(sw), int(sh), (int(ws) if ws is not None else None)
+                mon_id = c.get("monitor")
+                mon_name = mon_map.get(int(mon_id), "") if mon_id is not None else ""
+                return int(ax), int(ay), int(sw), int(sh), mon_name
     except Exception as exc:
         logger.debug("检测游戏窗口位置失败: %s", exc)
     return None
@@ -109,13 +114,32 @@ class GameOverlayHUD:
         if not env.get("DISPLAY"):
             env["DISPLAY"] = ":0"
         info = _detect_game_window_info(self.window_keyword)
-        rect_arg = ""
-        ws_id: int | None = None
-        px, py = 0, 0
-        if info:
-            gx, gy, gw, gh, ws_id = info
-            rect_arg = f"{gx},{gy},{gw},{gh}"
-            px, py = _compute_hud_pos(gx, gy, gw, gh, self.position)
+        mon_name = info[4] if info else ""
+
+        # 优先使用 Quickshell 原生 Wayland Overlay 层（MangoHud 风格、全屏置顶、完全鼠标穿透）
+        qs_bin = shutil.which("quickshell") or (
+            str(Path.home() / ".nix-profile" / "bin" / "quickshell")
+            if (Path.home() / ".nix-profile" / "bin" / "quickshell").exists()
+            else None
+        )
+        if qs_bin and _HUD_QML_PATH.exists() and env.get("WAYLAND_DISPLAY"):
+            qs_env = env.copy()
+            qs_env["MAAAP_HUD_STATE"] = str(self._state_file)
+            qs_env["MAAAP_HUD_MONITOR"] = mon_name
+            qs_env["MAAAP_HUD_POS"] = self.position
+            try:
+                self._proc = subprocess.Popen(
+                    [qs_bin, "-p", str(_HUD_QML_PATH)],
+                    env=qs_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                return True
+            except Exception as exc:
+                logger.debug("启动 Quickshell Overlay 失败，回退 tkinter: %s", exc)
+
+        rect_arg = f"{info[0]},{info[1]},{info[2]},{info[3]}" if info else ""
         try:
             self._proc = subprocess.Popen(
                 [
@@ -131,8 +155,6 @@ class GameOverlayHUD:
                 stderr=subprocess.DEVNULL,
                 text=True,
             )
-            if info:
-                _pin_hud_on_hyprland(self._proc.pid, ws_id, px, py)
             return True
         except Exception as exc:
             logger.debug("启动游戏悬浮提示窗失败（不影响主任务运行）: %s", exc)

@@ -531,6 +531,9 @@ class QueueRunner:
                             self._next_wake_task_name = None
                             self._next_wake_at = None
                         self._execute_batch(cfg, [matched], update_schedule=True, hud=hud)
+                        # 执行完单项后短暂冷却（3s）并强制回到静默状态，避免同一界面残留连环抢触发
+                        self._wake_event.clear()
+                        self._wake_event.wait(timeout=3.0)
                         continue
 
                     with self._lock:
@@ -650,7 +653,7 @@ class QueueRunner:
                                 item.name,
                             )
                             return item
-                if self._wake_event.wait(timeout=1.2):
+                if self._wake_event.wait(timeout=2.0):
                     return None
         finally:
             if hasattr(ctrl, "close"):
@@ -727,9 +730,13 @@ class QueueRunner:
                     self._task_statuses[item.id] = status
                     if status == "done" and not cfg.dry_run:
                         self._daily_state.mark_completed(item.id)
-                    if update_schedule and status == "done":
-                        # 推算并持久化该任务的下一次执行时间
-                        nxt_ts = compute_next_run(item.schedule_mode, item.interval_minutes)
+                    if update_schedule and status in ("done", "failed"):
+                        # 成功按调度周期推算下次时间；失败则退避 10 分钟，防止 next_run=0 无限死循环重试
+                        nxt_ts = (
+                            compute_next_run(item.schedule_mode, item.interval_minutes)
+                            if status == "done"
+                            else time.time() + 600.0
+                        )
                         for stored in self._config.tasks:
                             if stored.id == item.id:
                                 stored.next_run = nxt_ts
