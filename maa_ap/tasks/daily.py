@@ -12,6 +12,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 from maa.context import Context
 from maa.custom_action import CustomAction
@@ -32,7 +33,7 @@ NORM_SHOP_DAILY_CONFIRM = (0.50, 0.58, 0.74, 0.68)
 NORM_ACTIVE_DAILY_TAB = (0.4104, 0.0296, 0.4500, 0.0537)
 NORM_ACTIVE_WEEKLY_TAB = (0.5500, 0.0315, 0.5891, 0.0537)
 NORM_ACTIVE_CLAIM_COL = (0.84, 0.14, 0.96, 0.86)
-NORM_ACTIVE_PROGRESS_BAR = (0.4224, 0.86, 0.89, 0.93)
+NORM_ACTIVE_CHEST_RED_DOT_BAR = (0.40, 0.865, 0.90, 0.935)
 NORM_BP_TASK_TAB = (0.58, 0.94, 0.66, 0.99)
 NORM_BP_REWARD_TAB = (0.34, 0.94, 0.45, 0.99)
 NORM_BP_CLAIM_AREA = (0.82, 0.74, 0.99, 0.85)
@@ -53,6 +54,31 @@ def norm_to_rect(
 
 def rect_center(rect: tuple[int, int, int, int]) -> tuple[int, int]:
     return (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+
+
+def find_red_badges(
+    img: np.ndarray,
+    norm_box: tuple[float, float, float, float],
+) -> list[tuple[int, int]]:
+    """在指定归一化区域内通过 HSV 检测红色感叹号角标中心坐标（按 x 从左到右排序）。"""
+    x1, y1, x2, y2 = norm_to_rect(img, norm_box)
+    patch = img[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    m1 = cv2.inRange(hsv, np.array([0, 120, 120]), np.array([10, 255, 255]))
+    m2 = cv2.inRange(hsv, np.array([170, 120, 120]), np.array([180, 255, 255]))
+    mask = cv2.bitwise_or(m1, m2)
+    num, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
+    h, w = img.shape[:2]
+    min_dim = max(6, int(round(min(w, h) * 0.006)))
+    max_dim = max(24, int(round(min(w, h) * 0.032)))
+    hits: list[tuple[int, int]] = []
+    for i in range(1, num):
+        _bx, _by, bw, bh, area = stats[i]
+        if min_dim <= bw <= max_dim and min_dim <= bh <= max_dim and area >= min_dim * min_dim * 0.4:
+            if 0.55 <= (bw / max(1, bh)) <= 1.75:
+                hits.append((int(x1 + centroids[i][0]), int(y1 + centroids[i][1])))
+    hits.sort(key=lambda pt: pt[0])
+    return hits
 
 
 def ocr_find_text(
@@ -326,10 +352,22 @@ class DailyClaimAction(CustomAction):
                     helper.click(*claim_btn[1], delay=0.45)
                     continue
                 break
-            # 尝试点击进度条奖励箱区域
-            bar_hit = ocr_find_text(helper.grab(), ("可领取", "领取"), NORM_ACTIVE_PROGRESS_BAR)
-            if bar_hit:
-                helper.click(*bar_hit[1], delay=0.5)
+            # 点击下方带红点感叹号的活跃度礼盒（20/40/60/80/100）
+            for _ in range(6):
+                if helper.stopping():
+                    break
+                cur = helper.grab()
+                if helper.dismiss_claim_popup(cur):
+                    continue
+                badges = find_red_badges(cur, NORM_ACTIVE_CHEST_RED_DOT_BAR)
+                if not badges:
+                    break
+                bx, by = badges[0]
+                h, w = cur.shape[:2]
+                chest_x = max(0, bx - int(round(0.015 * w)))
+                chest_y = min(h - 1, by + int(round(0.016 * h)))
+                logger.info("[日常:%s] 点击下方活跃度礼盒 @ (%d, %d)", label, chest_x, chest_y)
+                helper.click(chest_x, chest_y, delay=0.6)
                 helper.dismiss_claim_popup(helper.grab())
 
         helper.press_key("esc", delay=0.6)
