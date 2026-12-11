@@ -62,6 +62,7 @@ class CommissionConfig:
     battle_timeout_sec: float = 180.0
     min_stamina: int = 0  # 0 表示按类别默认体力消耗判断
     auto_battle: str = "auto"  # auto(自动区分已通关F1/未通关轮换) | f1(强制F1) | rotation(强制三槽轮换)
+    claim_chest: bool = True  # False 时非 F1 模式通关后不领宝箱直接退出（零体力测试用）
     dry_run: bool = False
 
     @classmethod
@@ -82,6 +83,7 @@ class CommissionConfig:
             battle_timeout_sec=float(data.get("battle_timeout_sec", 180.0)),
             min_stamina=int(data.get("min_stamina", 0)),
             auto_battle=auto_battle,
+            claim_chest=bool(data.get("claim_chest", True)),
             dry_run=bool(data.get("dry_run", False)),
         )
 
@@ -157,6 +159,7 @@ class CommissionDailyAction(CustomAction):
                 timeout_sec=cfg.battle_timeout_sec,
                 auto_battle=cfg.auto_battle,
                 stage_cleared=stage_cleared,
+                claim_chest=cfg.claim_chest,
             )
             if not finished:
                 logger.warning("[委托] 战斗等待超时，尝试退出")
@@ -193,12 +196,13 @@ class CommissionDailyAction(CustomAction):
         timeout_sec: float,
         auto_battle: str = "auto",
         stage_cleared: bool = False,
+        claim_chest: bool = True,
     ) -> bool:
         """副本内全自动流程：
-        - 前移按 F 开启挑战
-        - 已通关副本（或 F1 自动战斗激活成功）：按 F1 交由游戏内自动战斗，静默等待通关
-        - 未通关副本（不支持 F1）：自动降级为三槽轮换战斗（E/Q/R + 普攻 + 切人）
-        - 结束后追踪宝箱距离标志靠近按 F 开箱并点击领取结算
+        - 进本后优先尝试按 F1 并检测底部「自动战斗中」：
+          - 已通关副本：F1 自动跑图、战斗并自动开箱领奖，静默等待结算页（返回/再次挑战）即可；
+          - 未通关副本：无 F1 自动战斗时自动降级为「前移按 F → 三槽轮换战斗 → 寻箱开箱结算」。
+        - 当 claim_chest=False（非 F1 测试模式）时，通关后不领宝箱直接点左上角退出，不消耗体力。
         """
         deadline = time.time() + max(15.0, timeout_sec)
         slot_cycle = ("1", "2", "3")
@@ -208,7 +212,7 @@ class CommissionDailyAction(CustomAction):
         using_f1_auto = auto_battle == "f1"
 
         # 等待加载进副本场景
-        time.sleep(3.0)
+        time.sleep(3.5)
 
         while time.time() < deadline and not helper.stopping():
             img = helper.grab()
@@ -216,6 +220,10 @@ class CommissionDailyAction(CustomAction):
             # 1. 检测结算开箱弹窗或结算页按钮
             claim = ocr_find_text(img, ("领取结算", "领取奖励"), NORM_CHEST_CLAIM_BOX)
             if claim:
+                if not claim_chest and not using_f1_auto:
+                    logger.info("[委托] claim_chest=False，不领宝箱直接退出以节省体力")
+                    helper.press_key("esc", delay=0.5)
+                    return True
                 logger.info("[委托] 检测到结算奖励，点击 %s", claim[0])
                 helper.click(*claim[1], delay=1.0)
                 helper.dismiss_claim_popup(helper.grab())
@@ -224,7 +232,28 @@ class CommissionDailyAction(CustomAction):
             if ret:
                 return True
 
-            # 2. 检测左上角目标
+            # 2. 进本第一时间区分已通关（F1 自动战斗）与未通关（手动轮换）
+            if not f1_checked and auto_battle in ("auto", "f1"):
+                f1_checked = True
+                logger.info("[委托] 尝试按 F1 检测已通关自动战斗...")
+                helper.press_key("f1", delay=0.9)
+                after_f1 = helper.grab()
+                auto_banner = ocr_find_text(after_f1, ("自动战斗中", "自动战斗"), (0.38, 0.74, 0.62, 0.88), exclude=())
+                if auto_battle == "f1" or auto_banner is not None:
+                    using_f1_auto = True
+                    logger.info(
+                        "[委托] 已激活 F1 自动战斗 [%s]，静默等待自动通关与结算",
+                        auto_banner[0] if auto_banner else "forced-f1",
+                    )
+                    continue
+                using_f1_auto = False
+                logger.info("[委托] 未检测到「自动战斗中」（判定为未通关副本），切换三槽轮换战斗")
+
+            if using_f1_auto:
+                time.sleep(2.5)
+                continue
+
+            # 3. 未通关副本：检测左上角目标并前移按 F 触发挑战
             objective = ocr_find_text(img, ("前往调查", "开启挑战"), (0.01, 0.08, 0.32, 0.22), exclude=())
             if objective and not started_combat:
                 logger.info("[委托] 检测到目标 [%s]，前移并按 F 触发挑战", objective[0])
@@ -234,9 +263,16 @@ class CommissionDailyAction(CustomAction):
                 started_combat = True
                 continue
 
-            # 3. 战斗完成：目标切换为「打开宝箱，领取任务奖励」→ 朝宝箱距离标移动并按 F
+            # 4. 战斗完成：目标切换为「打开宝箱，领取任务奖励」
             chest_obj = ocr_find_text(img, ("打开宝箱", "领取任务奖励"), (0.01, 0.08, 0.32, 0.22), exclude=())
             if chest_obj:
+                if not claim_chest:
+                    logger.info("[委托] 通关完成且 claim_chest=False，点击左上角退出不消耗体力")
+                    helper.click_norm((0.018, 0.025, 0.045, 0.072), img, delay=0.8)
+                    confirm = ocr_find_text(helper.grab(), ("确定", "确认", "退出"), (0.45, 0.52, 0.75, 0.72), exclude=())
+                    if confirm:
+                        helper.click(*confirm[1], delay=1.5)
+                    return True
                 interact = ocr_find_text(img, ("领取", "开启", "宝箱"), (0.52, 0.42, 0.78, 0.65), exclude=("已领取",))
                 if interact:
                     logger.info("[委托] 已到达宝箱旁 [%s]，按 F 开箱", interact[0])
@@ -260,38 +296,11 @@ class CommissionDailyAction(CustomAction):
                 helper.press_key("f", delay=0.4)
                 continue
 
-            # 4. 场内通用交互提示
+            # 5. 场内通用交互提示
             interact = ocr_find_text(img, ("领取", "开启", "宝箱", "调查"), (0.52, 0.42, 0.78, 0.65), exclude=("已领取",))
             if interact:
                 logger.info("[委托] 检测到场内交互 [%s]，按 F", interact[0])
                 helper.press_key("f", delay=0.8)
-                continue
-
-            # 5. 区分已通关副本（F1 自动战斗）与未通关副本（三槽轮换）
-            if not f1_checked and auto_battle in ("auto", "f1"):
-                f1_checked = True
-                logger.info("[委托] 尝试按 F1 开启游戏内自动战斗...")
-                helper.press_key("f1", delay=0.7)
-                after_f1 = helper.grab()
-                auto_indicator = ocr_find_text(
-                    after_f1,
-                    ("自动战斗", "自动中", "关闭自动", "F1"),
-                    (0.70, 0.0, 1.0, 0.30),
-                    exclude=(),
-                )
-                if auto_battle == "f1" or stage_cleared or auto_indicator is not None:
-                    using_f1_auto = True
-                    logger.info(
-                        "[委托] 已启用 F1 自动战斗模式（cleared=%s, indicator=%s），静默等待通关",
-                        stage_cleared,
-                        auto_indicator[0] if auto_indicator else "none",
-                    )
-                else:
-                    using_f1_auto = False
-                    logger.info("[委托] 未检测到 F1 自动战斗（判定为未通关副本），切换三槽轮换战斗")
-
-            if using_f1_auto:
-                time.sleep(2.5)
                 continue
 
             # 6. 未通关副本降级：三槽轮换战斗（E / Q / R + 普攻 + 切人）
