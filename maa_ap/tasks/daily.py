@@ -27,6 +27,7 @@ NORM_MENU_MAIL_BTN = (0.1401, 0.0972, 0.1563, 0.1194)
 NORM_MENU_HOME_BTN = (0.2932, 0.8861, 0.3099, 0.9204)
 NORM_MAIL_DELETE_READ_BTN = (0.2401, 0.7546, 0.2484, 0.7750)
 NORM_SHOP_BOTTOM_BAR = (0.05, 0.91, 0.95, 0.99)
+NORM_SHOP_ZHENXUAN_BTN = (0.32, 0.935, 0.39, 0.975)
 NORM_SHOP_TAB_BAR = (0.32, 0.10, 0.99, 0.17)
 NORM_SHOP_DAILY_CARD = (0.49, 0.32, 0.63, 0.40)
 NORM_SHOP_DAILY_CONFIRM = (0.50, 0.58, 0.74, 0.68)
@@ -290,23 +291,33 @@ class DailyClaimAction(CustomAction):
 
     def _claim_shop(self, helper: _DailyHelper) -> None:
         logger.info("[日常:商城] 按 F6 打开商城检查每日免费礼盒")
-        helper.press_key("f6", delay=1.0)
+        helper.press_key("f6", delay=1.3)
         if helper.dry_run:
             return
 
-        # 1. 先点击下方「甄选星品」
+        # 1. 先点击下方「甄选星品」（未选中时为暗灰字且贴 NEW 角标，OCR 未命中时回退固定比例坐标）
         img = helper.grab()
         bottom_tab = ocr_find_text(img, ("甄选星品", "甄选"), NORM_SHOP_BOTTOM_BAR, exclude=())
         if bottom_tab:
             logger.info("[日常:商城] 切换下方页签 -> %s", bottom_tab[0])
-            helper.click(*bottom_tab[1], delay=0.6)
-            img = helper.grab()
+            helper.click(*bottom_tab[1], delay=0.7)
+        else:
+            logger.info("[日常:商城] 点击下方固定坐标进入「甄选星品」")
+            helper.click_norm(NORM_SHOP_ZHENXUAN_BTN, img, delay=0.7)
 
-        # 2. 再点击上方「限时珍藏」
-        top_tab = ocr_find_text(img, ("限时珍藏",), NORM_SHOP_TAB_BAR, exclude=())
+        # 2. 再点击上方「限时珍藏」（支持右侧边缘截断为「限时珍」及向左轻滑查找）
+        img = helper.grab()
+        top_tab = ocr_find_text(img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=())
+        if not top_tab:
+            h, w = img.shape[:2]
+            cy = int(0.135 * h)
+            helper.controller.post_swipe(int(0.85 * w), cy, int(0.45 * w), cy, 300).wait()
+            time.sleep(0.5)
+            img = helper.grab()
+            top_tab = ocr_find_text(img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=())
         if top_tab:
             logger.info("[日常:商城] 切换上方页签 -> %s", top_tab[0])
-            helper.click(*top_tab[1], delay=0.6)
+            helper.click(*top_tab[1], delay=0.7)
             img = helper.grab()
 
         # 3. 仅在首格检测「免费领取」，严禁误点含 ¥/￥ 的付费商品
@@ -318,7 +329,7 @@ class DailyClaimAction(CustomAction):
         )
         if free_btn:
             logger.info("[日常:商城] 检测到免费礼盒: %s", free_btn[0])
-            helper.click(*free_btn[1], delay=0.7)
+            helper.click(*free_btn[1], delay=0.8)
             confirm = ocr_find_text(
                 helper.grab(),
                 ("免费领取", "免费", "领取", "确认"),
@@ -326,7 +337,8 @@ class DailyClaimAction(CustomAction):
                 exclude=("已领取", "已领", "¥", "￥"),
             )
             if confirm:
-                helper.click(*confirm[1], delay=0.7)
+                logger.info("[日常:商城] 弹窗确认领取: %s", confirm[0])
+                helper.click(*confirm[1], delay=0.8)
             helper.dismiss_claim_popup(helper.grab())
         else:
             logger.info("[日常:商城] 未检测到可领免费礼盒（可能已领取）")
