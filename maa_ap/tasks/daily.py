@@ -12,12 +12,12 @@ import logging
 import time
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 from maa.context import Context
 from maa.custom_action import CustomAction
 
 from maa_ap.controllers.hyprland_uinput import KEY_NAME_TO_EVDEV
+from maa_ap.vision.fast import find_red_badges, is_gold_button, match_template, norm_to_rect
 from maa_ap.vision.ocr import get_ocr_engine
 
 logger = logging.getLogger(__name__)
@@ -42,44 +42,8 @@ NORM_BOTTOM_BLANK = (0.4786, 0.8722, 0.5245, 0.9120)
 NORM_FULL_SCREEN = (0.0, 0.0, 1.0, 1.0)
 
 
-def norm_to_rect(
-    img: np.ndarray, norm_box: tuple[float, float, float, float]
-) -> tuple[int, int, int, int]:
-    h, w = img.shape[:2]
-    x1 = max(0, min(w - 1, int(round(norm_box[0] * w))))
-    y1 = max(0, min(h - 1, int(round(norm_box[1] * h))))
-    x2 = max(x1 + 1, min(w, int(round(norm_box[2] * w))))
-    y2 = max(y1 + 1, min(h, int(round(norm_box[3] * h))))
-    return x1, y1, x2, y2
-
-
 def rect_center(rect: tuple[int, int, int, int]) -> tuple[int, int]:
     return (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
-
-
-def find_red_badges(
-    img: np.ndarray,
-    norm_box: tuple[float, float, float, float],
-) -> list[tuple[int, int]]:
-    """在指定归一化区域内通过 HSV 检测红色感叹号角标中心坐标（按 x 从左到右排序）。"""
-    x1, y1, x2, y2 = norm_to_rect(img, norm_box)
-    patch = img[y1:y2, x1:x2]
-    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-    m1 = cv2.inRange(hsv, np.array([0, 120, 120]), np.array([10, 255, 255]))
-    m2 = cv2.inRange(hsv, np.array([170, 120, 120]), np.array([180, 255, 255]))
-    mask = cv2.bitwise_or(m1, m2)
-    num, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
-    h, w = img.shape[:2]
-    min_dim = max(6, int(round(min(w, h) * 0.006)))
-    max_dim = max(24, int(round(min(w, h) * 0.032)))
-    hits: list[tuple[int, int]] = []
-    for i in range(1, num):
-        _bx, _by, bw, bh, area = stats[i]
-        if min_dim <= bw <= max_dim and min_dim <= bh <= max_dim and area >= min_dim * min_dim * 0.4:
-            if 0.55 <= (bw / max(1, bh)) <= 1.75:
-                hits.append((int(x1 + centroids[i][0]), int(y1 + centroids[i][1])))
-    hits.sort(key=lambda pt: pt[0])
-    return hits
 
 
 def ocr_find_text(
@@ -210,10 +174,11 @@ class ReturnHomeAction(CustomAction):
             if helper.stopping():
                 break
             img = helper.grab()
-            start_btn = ocr_find_text(img, ("开始旅程", "进入游戏"), (0.35, 0.72, 0.65, 0.90))
-            if start_btn:
-                logger.info("检测到标题界面 [%s]，点击进入游戏", start_btn[0])
-                helper.click(*start_btn[1], delay=1.0)
+            # 优先使用 1ms 模板匹配识别标题页「开始旅程」，免去 OCR
+            start_tpl = match_template(img, "title_start_label", (0.35, 0.72, 0.65, 0.90), threshold=0.78)
+            if start_tpl:
+                logger.info("模板匹配到标题页「开始旅程」(score=%.2f)，点击进入游戏", start_tpl[0])
+                helper.click(*start_tpl[1], delay=1.0)
                 if dry_run:
                     break
                 continue
@@ -320,28 +285,17 @@ class DailyClaimAction(CustomAction):
             helper.click(*top_tab[1], delay=0.7)
             img = helper.grab()
 
-        # 3. 仅在首格检测「免费领取」，严禁误点含 ¥/￥ 的付费商品
-        free_btn = ocr_find_text(
-            img,
-            ("免费领取", "免费"),
-            NORM_SHOP_DAILY_CARD,
-            exclude=("已领取", "已领", "已购买", "已售罄", "¥", "￥"),
-        )
-        if free_btn:
-            logger.info("[日常:商城] 检测到免费礼盒: %s", free_btn[0])
-            helper.click(*free_btn[1], delay=0.8)
-            confirm = ocr_find_text(
-                helper.grab(),
-                ("免费领取", "免费", "领取", "确认"),
-                NORM_SHOP_DAILY_CONFIRM,
-                exclude=("已领取", "已领", "¥", "￥"),
-            )
-            if confirm:
-                logger.info("[日常:商城] 弹窗确认领取: %s", confirm[0])
-                helper.click(*confirm[1], delay=0.8)
+        # 3. 优先通过 HSV 金底按钮检测（<1ms，物理免疫黑底 ¥ 付费按钮），免去 OCR
+        if is_gold_button(img, NORM_SHOP_DAILY_CARD, min_ratio=0.45):
+            logger.info("[日常:商城] HSV 命中金底免费礼盒按钮，点击进入详情")
+            helper.click_norm(NORM_SHOP_DAILY_CARD, img, delay=0.8)
+            popup_img = helper.grab()
+            if is_gold_button(popup_img, NORM_SHOP_DAILY_CONFIRM, min_ratio=0.35):
+                logger.info("[日常:商城] HSV 命中详情页金底免费领取按钮，点击领取")
+                helper.click_norm(NORM_SHOP_DAILY_CONFIRM, popup_img, delay=0.8)
             helper.dismiss_claim_popup(helper.grab())
         else:
-            logger.info("[日常:商城] 未检测到可领免费礼盒（可能已领取）")
+            logger.info("[日常:商城] 首格非金底免费按钮（可能已领取）")
 
         helper.press_key("esc", delay=0.6)
 

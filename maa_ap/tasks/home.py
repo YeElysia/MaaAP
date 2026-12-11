@@ -29,6 +29,7 @@ from maa_ap.tasks.daily import (
     norm_to_rect,
     ocr_find_text,
 )
+from maa_ap.vision.fast import match_template
 from maa_ap.vision.ocr import ocr_roi_texts, parse_slot_progress
 
 logger = logging.getLogger(__name__)
@@ -108,10 +109,10 @@ class HomeDailyConfig:
 
 
 def _is_in_home_hub(img) -> bool:
-    """用中枢底部标签（建筑管理/订单看板/奇波餐桌）判定，避开左上角 MangoHud 遮挡。"""
+    """优先使用 1ms 模板匹配识别家园中枢（建筑管理/订单看板），彻底免去高频 OCR。"""
     return (
-        ocr_find_text(img, ("建筑管理",), (0.04, 0.62, 0.22, 0.75), exclude=()) is not None
-        or ocr_find_text(img, ("订单看板", "奇波餐桌", "耕作小屋"), (0.62, 0.88, 0.96, 0.97), exclude=()) is not None
+        match_template(img, "home_hub_building_label", (0.04, 0.62, 0.22, 0.74), threshold=0.78) is not None
+        or match_template(img, "home_hub_order_label", (0.74, 0.89, 0.86, 0.96), threshold=0.78) is not None
     )
 
 
@@ -220,11 +221,12 @@ class HomeDailyAction(CustomAction):
                 img = helper.grab()
                 if helper.dismiss_claim_popup(img):
                     continue
-                hit = ocr_find_text(img, ("提交订单",), NORM_ORDER_CARDS_AREA, exclude=())
-                if not hit:
+                # 优先 2ms 模板匹配「提交订单」金底按钮，免去大区域 OCR
+                tpl_hit = match_template(img, "order_submit_btn", NORM_ORDER_CARDS_AREA, threshold=0.80)
+                if not tpl_hit:
                     break
-                logger.info("[家园中枢:订单看板] 点击 %s（第 %d 单）", hit[0], submitted + 1)
-                helper.click(*hit[1], delay=0.7)
+                logger.info("[家园中枢:订单看板] 模板命中提交订单 (score=%.2f，第 %d 单)", tpl_hit[0], submitted + 1)
+                helper.click(*tpl_hit[1], delay=0.7)
                 helper.dismiss_claim_popup(helper.grab())
                 submitted += 1
 
@@ -255,17 +257,13 @@ class HomeDailyAction(CustomAction):
         if refill_seeds and not helper.stopping():
             helper.click_norm(NORM_FARM_SEED_MANAGE_BTN, helper.grab(), delay=0.9)
             seed_img = helper.grab()
-            need_add = ocr_find_text(seed_img, ("待添加",), NORM_SEED_WAREHOUSE_GRID, exclude=())
-            if need_add:
-                add_btn = ocr_find_text(seed_img, ("一键", "添加"), NORM_SEED_AUTO_ADD_BTN, exclude=())
-                if add_btn:
-                    logger.info("[家园中枢:种子仓库] 检测到空位，点击一键添加")
-                    helper.click(*add_btn[1], delay=0.6)
-                else:
-                    logger.info("[家园中枢:种子仓库] 检测到空位，点击默认一键添加按钮")
-                    helper.click_norm(NORM_SEED_AUTO_ADD_BTN, seed_img, delay=0.6)
+            add_tpl = match_template(seed_img, "seed_auto_add_btn", NORM_SEED_AUTO_ADD_BTN, threshold=0.78)
+            if add_tpl:
+                logger.info("[家园中枢:种子仓库] 模板命中一键添加按钮 (score=%.2f)，点击添种", add_tpl[0])
+                helper.click(*add_tpl[1], delay=0.6)
             else:
-                logger.info("[家园中枢:种子仓库] 种子仓库已满，无需添种")
+                logger.info("[家园中枢:种子仓库] 点击默认一键添加按钮")
+                helper.click_norm(NORM_SEED_AUTO_ADD_BTN, seed_img, delay=0.6)
             helper.press_key("esc", delay=0.6)
 
         helper.press_key("esc", delay=0.6)
@@ -285,16 +283,18 @@ class HomeDailyAction(CustomAction):
         processed = 0
         while processed < max_stations and not helper.stopping():
             img = helper.grab()
-            ready_hit = ocr_find_text(img, ("待收取",), NORM_BUILDING_GRID, exclude=())
-            if not ready_hit:
+            # 优先 2ms 模板匹配「待收取」角标，免去整页 OCR
+            ready_tpl = match_template(img, "hatch_ready_tag", NORM_BUILDING_GRID, threshold=0.80)
+            if not ready_tpl:
                 break
 
-            logger.info("[家园中枢:孵化] 打开第 %d 个待收取建筑 (%d, %d)", processed + 1, *ready_hit[1])
-            helper.click(ready_hit[1][0], ready_hit[1][1] - 80, delay=0.9)
+            logger.info("[家园中枢:孵化] 模板命中第 %d 个待收取建筑 (score=%.2f) @ %s",
+                        processed + 1, ready_tpl[0], ready_tpl[1])
+            helper.click(ready_tpl[1][0], ready_tpl[1][1] - 80, delay=0.9)
 
             detail_img = helper.grab()
-            if ocr_find_text(detail_img, ("孵化桩", "孵化效率", "完成孵化"), (0.0, 0.1, 0.9, 0.9), exclude=()) is None:
-                logger.info("[家园中枢:孵化] 当前打开建筑非孵化桩，返回建筑管理")
+            if match_template(detail_img, "hatch_finish_btn", NORM_HATCH_ACTION_BTN, threshold=0.78) is None:
+                logger.info("[家园中枢:孵化] 当前建筑无「完成孵化」按钮，返回建筑管理")
                 helper.press_key("esc", delay=0.6)
                 break
 
@@ -303,15 +303,15 @@ class HomeDailyAction(CustomAction):
                 if helper.stopping():
                     break
                 cur = helper.grab()
-                finish_btn = ocr_find_text(cur, ("完成孵化",), NORM_HATCH_ACTION_BTN, exclude=())
-                if not finish_btn:
+                finish_tpl = match_template(cur, "hatch_finish_btn", NORM_HATCH_ACTION_BTN, threshold=0.78)
+                if not finish_tpl:
                     break
-                logger.info("[家园中枢:孵化] 点击完成孵化（第 %d 颗）", claimed + 1)
-                helper.click(*finish_btn[1], delay=1.1)
-                # 关闭孵化结果动画/界面
+                logger.info("[家园中枢:孵化] 模板命中完成孵化（第 %d 颗）", claimed + 1)
+                helper.click(*finish_tpl[1], delay=1.1)
+                # 关闭孵化结果动画/界面（通过模板/中枢外检测快速退出）
                 for _ in range(3):
                     after = helper.grab()
-                    if ocr_find_text(after, ("孵化桩",), NORM_HATCH_TITLE, exclude=()) is not None:
+                    if match_template(after, "hatch_finish_btn", NORM_HATCH_ACTION_BTN, threshold=0.75) is not None:
                         break
                     helper.click_norm(NORM_BOTTOM_BLANK, after, delay=0.6)
                 claimed += 1
@@ -373,10 +373,10 @@ class HomeDailyAction(CustomAction):
 
         helper.click_norm(NORM_HUB_RESTAURANT_BTN, img, delay=0.9)
         rest_img = helper.grab()
-        add_btn = ocr_find_text(rest_img, ("一键", "添加"), NORM_RESTAURANT_AUTO_ADD_BTN, exclude=())
-        if add_btn:
-            logger.info("[家园中枢:餐桌] 点击 %s 补充饱腹值", add_btn[0])
-            helper.click(*add_btn[1], delay=0.6)
+        add_tpl = match_template(rest_img, "restaurant_auto_add_btn", NORM_RESTAURANT_AUTO_ADD_BTN, threshold=0.78)
+        if add_tpl:
+            logger.info("[家园中枢:餐桌] 模板命中一键添加按钮 (score=%.2f)", add_tpl[0])
+            helper.click(*add_tpl[1], delay=0.6)
         else:
             logger.info("[家园中枢:餐桌] 点击右下角一键添加按钮")
             helper.click_norm(NORM_RESTAURANT_AUTO_ADD_BTN, rest_img, delay=0.6)

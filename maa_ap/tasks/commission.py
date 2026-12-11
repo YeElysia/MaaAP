@@ -17,6 +17,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from maa_ap.tasks.daily import _DailyHelper, norm_to_rect, ocr_find_text
+from maa_ap.vision.fast import hsv_ratio, match_template
 from maa_ap.vision.ocr import ocr_roi_texts
 
 logger = logging.getLogger(__name__)
@@ -77,22 +78,14 @@ NORM_RETRY_BTN_BOX = (0.74, 0.84, 0.92, 0.91)
 
 def objective_yellow_ratio(img: np.ndarray) -> float:
     """计算右侧 3 条挑战目标区域的金黄色像素占比（已满星约 0.45，未通关约 0.00）。"""
-    x1, y1, x2, y2 = norm_to_rect(img, NORM_OBJECTIVE_BARS_BOX)
-    patch = img[y1:y2, x1:x2]
-    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([15, 55, 170]), np.array([38, 255, 255]))
-    return float((mask > 0).mean())
+    return hsv_ratio(img, NORM_OBJECTIVE_BARS_BOX, (15, 55, 170), (38, 255, 255))
 
 
 def is_difficulty_selected(img: np.ndarray, slot_idx: int) -> bool:
     """判断右侧难度条第 slot_idx 格（0..5）是否被金色选中环高亮（实机未选中为 0.000，选中约 0.051）。"""
     sx = DIFFICULTY_SLOT_XS[slot_idx]
     box = (sx - 0.016, DIFFICULTY_SLOT_Y - 0.025, sx + 0.016, DIFFICULTY_SLOT_Y + 0.025)
-    x1, y1, x2, y2 = norm_to_rect(img, box)
-    patch = img[y1:y2, x1:x2]
-    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([15, 45, 130]), np.array([42, 255, 255]))
-    return float((mask > 0).mean()) >= 0.015
+    return hsv_ratio(img, box, (15, 45, 130), (42, 255, 255)) >= 0.015
 
 
 def parse_stamina(texts: list[str]) -> int | None:
@@ -154,11 +147,11 @@ class CommissionDailyAction(CustomAction):
 
         helper.press_key("f4", delay=2.2)
         img = helper.grab()
-        # 在委托总览页先进入「日常委托」子页，再读取体力与关卡列表
-        daily_entry = ocr_find_text(img, ("日常委托",), (0.55, 0.55, 0.95, 0.82), exclude=())
-        if daily_entry:
-            logger.info("[委托] 点击进入 %s", daily_entry[0])
-            helper.click(*daily_entry[1], delay=1.0)
+        # 优先使用 1ms 模板匹配点击进入「日常委托」
+        daily_tpl = match_template(img, "commission_daily_label", (0.55, 0.55, 0.95, 0.82), threshold=0.78)
+        if daily_tpl:
+            logger.info("[委托] 模板命中进入日常委托 (score=%.2f)", daily_tpl[0])
+            helper.click(*daily_tpl[1], delay=1.0)
         else:
             helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=1.0)
 
@@ -518,9 +511,9 @@ class ClearAllCommissionsAction(CustomAction):
             if helper.dry_run:
                 return True
             img = helper.grab()
-            daily_entry = ocr_find_text(img, ("日常委托",), (0.55, 0.55, 0.95, 0.82), exclude=())
-            if daily_entry:
-                helper.click(*daily_entry[1], delay=1.2)
+            daily_tpl = match_template(img, "commission_daily_label", (0.55, 0.55, 0.95, 0.82), threshold=0.78)
+            if daily_tpl:
+                helper.click(*daily_tpl[1], delay=1.2)
             else:
                 helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=1.2)
             img = helper.grab()
