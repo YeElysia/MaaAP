@@ -321,6 +321,35 @@ class QueueRunner:
         self._thread.start()
         return True
 
+    def start_single(self, task_id: str, blocking: bool = False) -> bool:
+        """仅执行指定单个任务（强制忽略今日已完成跳过，便于单独补跑或调试）。"""
+        with self._lock:
+            if self._running:
+                return False
+            target = next((t for t in self._config.tasks if t.id == task_id), None)
+            if target is None:
+                raise ValueError(f"未知任务 ID: {task_id}")
+            self._running = True
+            self._stop_requested = False
+            self._current_task_id = None
+            self._started_at = time.time()
+            self._finished_at = None
+            self._task_statuses = {
+                t.id: ("pending" if t.id == task_id else "disabled") for t in self._config.tasks
+            }
+            cfg_snapshot = copy.deepcopy(self._config)
+            cfg_snapshot.skip_completed_today = False
+            for t in cfg_snapshot.tasks:
+                t.enabled = t.id == task_id
+
+        if blocking:
+            self._run_worker(cfg_snapshot)
+            return True
+
+        self._thread = threading.Thread(target=self._run_worker, args=(cfg_snapshot,), daemon=True)
+        self._thread.start()
+        return True
+
     def stop(self) -> None:
         with self._lock:
             self._stop_requested = True

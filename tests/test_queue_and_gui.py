@@ -71,7 +71,7 @@ def test_gui_http_api_roundtrip(tmp_path: Path):
     try:
         base = f"http://127.0.0.1:{port}"
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        assert "MaaAP 任务编排面板" in html
+        assert "MaaAP — 家园与日常自动化调度台" in html
 
         data = json.loads(urllib.request.urlopen(f"{base}/api/config").read().decode("utf-8"))
         cfg = data["config"]
@@ -98,6 +98,24 @@ def test_gui_http_api_roundtrip(tmp_path: Path):
             time.sleep(0.2)
         else:
             raise AssertionError("GUI 队列执行超时未完成")
+
+        # 测试单任务即点即跑 API (/api/run-one)
+        req_one = urllib.request.Request(
+            f"{base}/api/run-one",
+            data=json.dumps({"task_id": "SeedShop", "config": cfg}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        one_res = json.loads(urllib.request.urlopen(req_one).read().decode("utf-8"))
+        assert one_res["ok"] is True and one_res["task_id"] == "SeedShop"
+        deadline = time.time() + 20.0
+        while time.time() < deadline:
+            st = json.loads(urllib.request.urlopen(f"{base}/api/status").read().decode("utf-8"))
+            if not st["running"] and st["task_statuses"].get("SeedShop") == "done":
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("GUI 单任务执行超时未完成")
     finally:
         server.shutdown()
         server.server_close()
