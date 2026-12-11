@@ -104,6 +104,7 @@ NORM_HATCH_EGG_GRID_SLOTS: tuple[tuple[float, float], ...] = (
     (0.372, 0.385),
     (0.438, 0.385),
 )
+NORM_RESTAURANT_FOOD_BAR = (0.16, 0.81, 0.81, 0.95)
 NORM_RESTAURANT_AUTO_ADD_BTN = (0.815, 0.840, 0.885, 0.945)
 
 
@@ -505,13 +506,34 @@ class HomeDailyAction(CustomAction):
                 logger.info("[家园中枢:餐桌] 饱食度充足，无需进入餐桌")
                 return
 
-        helper.click_norm(NORM_HUB_RESTAURANT_BTN, img, delay=0.9)
-        rest_img = helper.grab()
-        add_tpl = match_template(rest_img, "restaurant_auto_add_btn", NORM_RESTAURANT_AUTO_ADD_BTN, threshold=0.78)
-        if add_tpl:
-            logger.info("[家园中枢:餐桌] 模板命中一键添加按钮 (score=%.2f)", add_tpl[0])
-            helper.click(*add_tpl[1], delay=0.6)
+        helper.click_norm(NORM_HUB_RESTAURANT_BTN, img, delay=0.5)
+        rest_img = helper.wait_stable(timeout_sec=1.5)
+
+        # 严禁点击游戏自带「一键添加」，仅在底部食物栏滑动查找「小麦波波饼」图标模板投放
+        added = 0
+        for swipe_idx in range(6):
+            if helper.stopping():
+                break
+            cur = rest_img if swipe_idx == 0 else helper.grab()
+            hit = match_template(cur, "food_bobobing", NORM_RESTAURANT_FOOD_BAR, threshold=0.72)
+            if hit:
+                logger.info("[家园中枢:餐桌] 命中「小麦波波饼」图标 (score=%.2f)，点击放入餐桌", hit[0])
+                helper.click(*hit[1], delay=0.45)
+                added += 1
+                # 若还有额外同款波波饼（如不同星级），再检查一次当前页
+                again = match_template(helper.grab(), "food_bobobing", NORM_RESTAURANT_FOOD_BAR, threshold=0.72)
+                if again:
+                    helper.click(*again[1], delay=0.45)
+                    added += 1
+                break
+            if swipe_idx < 5:
+                h, w = cur.shape[:2]
+                y = int(0.885 * h)
+                helper.controller.post_swipe(int(0.75 * w), y, int(0.25 * w), y, 320).wait()
+                time.sleep(0.4)
+
+        if added == 0:
+            logger.info("[家园中枢:餐桌] 底部栏未找到多余「小麦波波饼」，禁止投放其他食物，直接退出")
         else:
-            logger.info("[家园中枢:餐桌] 点击右下角一键添加按钮")
-            helper.click_norm(NORM_RESTAURANT_AUTO_ADD_BTN, rest_img, delay=0.6)
+            logger.info("[家园中枢:餐桌] 已仅投放「小麦波波饼」(%d 次)", added)
         helper.press_key("esc", delay=0.6)
