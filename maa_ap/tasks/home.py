@@ -327,7 +327,8 @@ class HomeDailyAction(CustomAction):
                     start_btn = ocr_find_text(helper.grab(), ("开始孵化",), NORM_HATCH_ACTION_BTN, exclude=())
                     if start_btn:
                         logger.info("[家园中枢:孵化] 放入新蛋并点击开始孵化（第 %d 颗）", placed + 1)
-                        helper.click(*start_btn[1], delay=0.45)
+                        helper.click(*start_btn[1], delay=0.5)
+                        self._handle_hatch_confirm_popup(helper)
                         placed += 1
 
             logger.info("[家园中枢:孵化] 本柱完成: 领取 %d 颗, 新放 %d 颗", claimed, placed)
@@ -336,6 +337,22 @@ class HomeDailyAction(CustomAction):
 
         logger.info("[家园中枢:孵化] 共处理 %d 个孵化柱，返回中枢", processed)
         helper.press_key("esc", delay=0.6)
+
+    def _handle_hatch_confirm_popup(self, helper: _DailyHelper) -> None:
+        """处理首次放蛋弹出的「消耗星结卡确认孵化」提示框，自动勾选本次登录不再提示并确认。"""
+        popup = helper.grab()
+        prompt = ocr_find_text(popup, ("是否确认孵化", "本次孵化将消耗", "星结卡"), (0.22, 0.34, 0.78, 0.56), exclude=())
+        if not prompt:
+            return
+        logger.info("[家园中枢:孵化] 检测到消耗星结卡确认弹窗 [%s]", prompt[0])
+        no_remind = ocr_find_text(popup, ("本次登录不再提示", "不再提示"), (0.36, 0.44, 0.62, 0.54), exclude=())
+        if no_remind:
+            # 勾选圆圈在文字左侧，向左微偏点击更稳
+            helper.click(no_remind[1][0] - 85, no_remind[1][1], delay=0.25)
+        confirm = ocr_find_text(popup, ("确认", "确定"), (0.56, 0.58, 0.86, 0.72), exclude=())
+        if confirm:
+            logger.info("[家园中枢:孵化] 点击确认孵化")
+            helper.click(*confirm[1], delay=0.5)
 
     def _feed_restaurant(self, helper: _DailyHelper, deficit_threshold: int) -> None:
         logger.info("[家园中枢:餐桌] 检查中枢饱食度")
