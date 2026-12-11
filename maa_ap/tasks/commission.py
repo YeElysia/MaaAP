@@ -111,8 +111,8 @@ class CommissionDailyAction(CustomAction):
         img = helper.grab()
         stamina = parse_stamina(ocr_roi_texts(img, norm_to_rect(img, NORM_BOARD_POWER_BOX)))
         if stamina is not None:
-            logger.info("[委托] 当前体力: %d（单次需求 %d）", stamina, cost)
-            if stamina < cost:
+            logger.info("[委托] 当前体力: %d（单次需求 %d | claim_chest=%s）", stamina, cost, cfg.claim_chest)
+            if cfg.claim_chest and stamina < cost:
                 logger.info("[委托] 体力不足，跳过本次委托")
                 helper.ensure_main_screen()
                 return CustomAction.RunResult(success=True)
@@ -267,11 +267,11 @@ class CommissionDailyAction(CustomAction):
             chest_obj = ocr_find_text(img, ("打开宝箱", "领取任务奖励"), (0.01, 0.08, 0.32, 0.22), exclude=())
             if chest_obj:
                 if not claim_chest:
-                    logger.info("[委托] 通关完成且 claim_chest=False，点击左上角退出不消耗体力")
-                    helper.click_norm((0.018, 0.025, 0.045, 0.072), img, delay=0.8)
-                    confirm = ocr_find_text(helper.grab(), ("确定", "确认", "退出"), (0.45, 0.52, 0.75, 0.72), exclude=())
+                    logger.info("[委托] 通关完成且 claim_chest=False，按 ESC 退出不消耗体力")
+                    helper.press_key("esc", delay=0.9)
+                    confirm = ocr_find_text(helper.grab(), ("确定", "确认", "退出", "离开"), (0.45, 0.50, 0.78, 0.75), exclude=())
                     if confirm:
-                        helper.click(*confirm[1], delay=1.5)
+                        helper.click(*confirm[1], delay=2.0)
                     return True
                 interact = ocr_find_text(img, ("领取", "开启", "宝箱"), (0.52, 0.42, 0.78, 0.65), exclude=("已领取",))
                 if interact:
@@ -303,13 +303,33 @@ class CommissionDailyAction(CustomAction):
                 helper.press_key("f", delay=0.8)
                 continue
 
-            # 6. 未通关副本降级：三槽轮换战斗（E / Q / R + 普攻 + 切人）
-            helper.press_key("e", delay=0.18)
-            helper.press_key("q", delay=0.18)
-            helper.press_key("r", delay=0.18)
-            for _ in range(4):
-                helper.click(1280, 720, delay=0.22)
+            # 6. 未通关副本：通用速切连携循环（R爆发 -> E战技 -> Q奇波挂印 -> 普攻+重击削韧 -> Shift闪避 -> 切人）
+            self._run_combat_cycle(helper)
             slot_idx = (slot_idx + 1) % len(slot_cycle)
-            helper.press_key(slot_cycle[slot_idx], delay=0.25)
+            helper.press_key(slot_cycle[slot_idx], delay=0.35)
 
         return False
+
+    def _run_combat_cycle(self, helper: _DailyHelper) -> None:
+        """单角色站场标准循环（参考速切连携与破韧机制）：
+        1. R(星决技/大招) -> E(战技) -> Q(奇波协同挂印)
+        2. 普攻连段 + 长按重击削韧
+        3. Shift 闪避保命/碰瓷子弹时间
+        4. 再补 E/R 防止前摇吞键后交棒切人
+        """
+        helper.press_key("r", delay=0.22)
+        helper.press_key("e", delay=0.22)
+        helper.press_key("q", delay=0.22)
+        for _ in range(4):
+            helper.click(1280, 720, delay=0.20)
+        # 长按左键打出重击削韧
+        helper.controller.post_touch_down(1280, 720).wait()
+        time.sleep(0.45)
+        helper.controller.post_touch_up().wait()
+        time.sleep(0.18)
+        # 穿插闪避保命
+        helper.press_key("shift", delay=0.20)
+        for _ in range(3):
+            helper.click(1280, 720, delay=0.20)
+        helper.press_key("e", delay=0.18)
+        helper.press_key("r", delay=0.18)

@@ -72,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="战斗模式：auto(已通关用F1自动战斗，未通关降级三槽轮换) / f1 / rotation",
     )
+    comm.add_argument("--no-claim-chest", action="store_true", help="非 F1 模式通关后不领宝箱直接退出（不消耗体力）")
     return parser
 
 
@@ -129,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
                 "stage_name": args.stage_name,
                 "max_runs": args.max_runs,
                 "auto_battle": args.auto_battle,
+                "claim_chest": not args.no_claim_chest,
                 "dry_run": args.dry_run,
             }
         }
