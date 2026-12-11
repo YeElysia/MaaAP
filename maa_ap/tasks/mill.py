@@ -23,6 +23,8 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from maa_ap.controllers.hyprland_uinput import get_hyprland_cursor_pos
+from maa_ap.tasks.daily import _DailyHelper, ocr_find_text
+from maa_ap.tasks.home import NORM_BUILDING_GRID, NORM_HUB_BUILDING_MANAGE_BTN, open_home_hub
 from maa_ap.vision.ocr import (
     fmt_duration,
     get_ocr_engine,
@@ -104,6 +106,7 @@ class MillConfig:
     empty_sleep: float = 60.0
     stop_when_empty: bool = False
     keep_awake: bool = True
+    open_from_hub: bool = True
     dry_run: bool = False
     max_cycles: int = 0  # 0 表示无限循环直到外部停止或耗尽退出
 
@@ -123,6 +126,7 @@ class MillConfig:
             empty_sleep=float(data.get("empty_sleep", 60.0)),
             stop_when_empty=bool(data.get("stop_when_empty", False)),
             keep_awake=bool(data.get("keep_awake", True)),
+            open_from_hub=bool(data.get("open_from_hub", True)),
             dry_run=bool(data.get("dry_run", False)),
             max_cycles=int(data.get("max_cycles", 0)),
         )
@@ -241,6 +245,21 @@ class _MillSession:
                 last_pos = cur_pos
                 last_ping = now
             time.sleep(min(0.5, rem))
+
+    def _try_open_mill_from_hub(self) -> bool:
+        """通过「家园中枢 → 建筑管理 → 磨坊」远程打开磨坊界面，无需角色站到磨坊前。"""
+        helper = _DailyHelper(self.context, dry_run=self.cfg.dry_run)
+        if not open_home_hub(helper):
+            return False
+        helper.click_norm(NORM_HUB_BUILDING_MANAGE_BTN, helper.grab(), delay=0.9)
+        hit = ocr_find_text(helper.grab(), ("磨坊",), NORM_BUILDING_GRID, exclude=())
+        if not hit:
+            logger.warning("[磨坊] 在建筑管理中未检测到「磨坊」卡片")
+            helper.press_key("esc", delay=0.5)
+            return False
+        logger.info("[磨坊] 从家园中枢建筑管理远程打开磨坊 (%d, %d)", hit[1][0], hit[1][1] + 90)
+        helper.click(hit[1][0], hit[1][1] + 90, delay=1.0)
+        return self._is_mill_screen(self._grab())
 
     def _is_mill_screen(self, img: np.ndarray) -> bool:
         return _match_score(img, ROI_MAX_BTN, self.tpl_max) >= MATCH_THRESHOLD
@@ -514,6 +533,8 @@ class _MillSession:
                     if self.cfg.dry_run:
                         logger.info("[dry-run] 当前不在磨坊界面")
                         return True
+                    if self.cfg.open_from_hub and self._try_open_mill_from_hub():
+                        continue
                     if not self._paused_logged:
                         logger.info("当前不在磨坊界面，每 5 秒检测一次...")
                         self._paused_logged = True

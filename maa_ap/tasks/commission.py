@@ -91,7 +91,16 @@ class CommissionDailyAction(CustomAction):
         logger.info("开始每日委托 | category=%s | stage=%s | max_runs=%d | dry_run=%s",
                     cfg.category, cfg.stage_name, cfg.max_runs, cfg.dry_run)
 
-        helper.press_key("f4", delay=0.9)
+        helper.press_key("f4", delay=2.2)
+        img = helper.grab()
+        # 在委托总览页先进入「日常委托」子页，再读取体力与关卡列表
+        daily_entry = ocr_find_text(img, ("日常委托",), (0.55, 0.55, 0.95, 0.82), exclude=())
+        if daily_entry:
+            logger.info("[委托] 点击进入 %s", daily_entry[0])
+            helper.click(*daily_entry[1], delay=1.0)
+        else:
+            helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=1.0)
+
         img = helper.grab()
         stamina = parse_stamina(ocr_roi_texts(img, norm_to_rect(img, NORM_BOARD_POWER_BOX)))
         if stamina is not None:
@@ -102,13 +111,12 @@ class CommissionDailyAction(CustomAction):
                 return CustomAction.RunResult(success=True)
 
         if cfg.dry_run:
-            logger.info("[dry-run] 委托入口与体力识别完成，跳过进本")
+            logger.info("[dry-run] 日常委托界面与体力识别完成，跳过进本")
             helper.ensure_main_screen()
             return CustomAction.RunResult(success=True)
 
-        # 进入日常委托子页并切换类别
-        helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=0.8)
-        helper.click_norm(NORM_TAB_BOXES[cfg.category], helper.grab(), delay=0.6)
+        # 切换目标委托类别
+        helper.click_norm(NORM_TAB_BOXES[cfg.category], img, delay=0.7)
 
         stage_hit = ocr_find_text(helper.grab(), (cfg.stage_name,), NORM_STAGE_LABEL_BOX, exclude=())
         if not stage_hit:
@@ -152,18 +160,90 @@ class CommissionDailyAction(CustomAction):
         logger.info("每日委托流程结束（共完成 %d 次）", completed)
         return CustomAction.RunResult(success=True)
 
+    def _hold_key(self, helper: _DailyHelper, key_name: str, duration_sec: float) -> None:
+        from maa_ap.controllers.hyprland_uinput import KEY_NAME_TO_EVDEV
+
+        keycode = KEY_NAME_TO_EVDEV[key_name.lower()]
+        helper.controller.post_key_down(keycode).wait()
+        try:
+            time.sleep(max(0.05, duration_sec))
+        finally:
+            helper.controller.post_key_up(keycode).wait()
+
     def _wait_and_settle_battle(self, helper: _DailyHelper, timeout_sec: float) -> bool:
-        deadline = time.time() + max(10.0, timeout_sec)
+        """副本内全自动流程：前移按 F 开启挑战 → 三槽轮换战斗（E/Q/R + 普攻）→ 开箱领取结算。"""
+        deadline = time.time() + max(15.0, timeout_sec)
+        slot_cycle = ("1", "2", "3")
+        slot_idx = 0
+        started_combat = False
+
+        # 等待加载进副本场景
+        time.sleep(3.0)
+
         while time.time() < deadline and not helper.stopping():
             img = helper.grab()
-            claim = ocr_find_text(img, ("领取结算", "领取奖励", "领取"), NORM_CHEST_CLAIM_BOX)
+
+            # 1. 检测结算开箱弹窗或结算页按钮
+            claim = ocr_find_text(img, ("领取结算", "领取奖励"), NORM_CHEST_CLAIM_BOX)
             if claim:
                 logger.info("[委托] 检测到结算奖励，点击 %s", claim[0])
-                helper.click(*claim[1], delay=0.8)
+                helper.click(*claim[1], delay=1.0)
                 helper.dismiss_claim_popup(helper.grab())
                 return True
             ret = ocr_find_text(img, ("返回", "再次挑战"), (0.55, 0.82, 0.94, 0.92), exclude=())
             if ret:
                 return True
-            time.sleep(2.0)
+
+            # 2. 检测左上角目标
+            objective = ocr_find_text(img, ("前往调查", "开启挑战"), (0.01, 0.08, 0.32, 0.22), exclude=())
+            if objective and not started_combat:
+                logger.info("[委托] 检测到目标 [%s]，前移并按 F 触发挑战", objective[0])
+                self._hold_key(helper, "w", 2.2)
+                helper.press_key("f", delay=0.5)
+                helper.press_key("f", delay=0.6)
+                started_combat = True
+                continue
+
+            # 3. 战斗完成：目标切换为「打开宝箱，领取任务奖励」→ 朝宝箱距离标移动并按 F
+            chest_obj = ocr_find_text(img, ("打开宝箱", "领取任务奖励"), (0.01, 0.08, 0.32, 0.22), exclude=())
+            if chest_obj:
+                interact = ocr_find_text(img, ("领取", "开启", "宝箱"), (0.52, 0.42, 0.78, 0.65), exclude=("已领取",))
+                if interact:
+                    logger.info("[委托] 已到达宝箱旁 [%s]，按 F 开箱", interact[0])
+                    helper.press_key("f", delay=1.0)
+                    continue
+                dist_hit = ocr_find_text(img, ("m",), (0.05, 0.12, 0.95, 0.92), exclude=("ms", "UID"))
+                h, w = img.shape[:2]
+                if dist_hit:
+                    cx, cy = dist_hit[1]
+                    logger.info("[委托] 追踪宝箱标志 [%s] @ (%d, %d)", dist_hit[0], cx, cy)
+                    if cx > int(w * 0.56):
+                        self._hold_key(helper, "d", 0.55)
+                    elif cx < int(w * 0.44):
+                        self._hold_key(helper, "a", 0.55)
+                    if cy > int(h * 0.62):
+                        self._hold_key(helper, "s", 1.2)
+                    else:
+                        self._hold_key(helper, "w", 1.2)
+                else:
+                    self._hold_key(helper, "w", 0.6)
+                helper.press_key("f", delay=0.4)
+                continue
+
+            # 4. 场内通用交互提示
+            interact = ocr_find_text(img, ("领取", "开启", "宝箱", "调查"), (0.52, 0.42, 0.78, 0.65), exclude=("已领取",))
+            if interact:
+                logger.info("[委托] 检测到场内交互 [%s]，按 F", interact[0])
+                helper.press_key("f", delay=0.8)
+                continue
+
+            # 5. 简单三槽轮换战斗（E / Q / R + 普攻 + 切人）
+            helper.press_key("e", delay=0.18)
+            helper.press_key("q", delay=0.18)
+            helper.press_key("r", delay=0.18)
+            for _ in range(4):
+                helper.click(1280, 720, delay=0.22)
+            slot_idx = (slot_idx + 1) % len(slot_cycle)
+            helper.press_key(slot_cycle[slot_idx], delay=0.25)
+
         return False

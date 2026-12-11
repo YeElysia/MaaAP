@@ -4,8 +4,10 @@
 1. 进入「家园中枢」：优先尝试按 G（在家园内），若未进入则通过 ESC 菜单进入。
 2. 建筑管理一键收取：点击「建筑管理」右侧小篮子气泡并关闭收获/升级弹窗。
 3. 奇波牧场一键收取：点击「奇波牧场」上方小篮子气泡并关闭收获/升级弹窗。
-4. 孵化柱领取：进入「建筑管理」→ 查找孵化柱 → 循环领取已完成奇波。
-5. 奇波餐桌喂饭（可选）：直接在中枢读餐桌上方饱食度，缺口达标时进入餐桌投喂。
+4. 订单看板自动提交：进入「订单看板」扫描并点击所有「提交订单」按钮（含下滑第二行）。
+5. 耕作小屋收取：进入「耕作小屋」检查收获箱，非空时点击收取。
+6. 孵化柱领取 + 自动放蛋：进入「建筑管理」逐个打开「待收取」孵化柱，点击「完成孵化」并自动放新蛋「开始孵化」。
+7. 奇波餐桌喂饭（可选）：直接在中枢读餐桌上方饱食度，缺口达标时进入餐桌投喂。
 
 导航比例参考开源项目 longer-sausage/ok-ap (AGPL-3.0)，并经实机 2560x1440 家园中枢界面校准。
 """
@@ -36,11 +38,33 @@ NORM_HUB_TITLE = (0.02, 0.015, 0.16, 0.08)
 NORM_HUB_BUILDING_MANAGE_BTN = (0.06, 0.64, 0.16, 0.71)
 NORM_HUB_BUILDING_HARVEST_BUBBLE = (0.180, 0.645, 0.215, 0.710)
 NORM_HUB_RANCH_HARVEST_BUBBLE = (0.848, 0.775, 0.888, 0.845)
+NORM_HUB_FARM_BTN = (0.650, 0.855, 0.695, 0.945)
 NORM_HUB_RESTAURANT_BTN = (0.715, 0.855, 0.760, 0.945)
 NORM_HUB_RESTAURANT_RATIO = (0.695, 0.820, 0.785, 0.855)
+NORM_HUB_ORDER_BTN = (0.780, 0.855, 0.825, 0.945)
 
-NORM_BUILDING_LIST = (0.0880, 0.1213, 0.7995, 0.8694)
-NORM_HATCH_CLAIM_AREA = (0.18, 0.49, 0.25, 0.90)
+# 订单看板区域
+NORM_ORDER_CARDS_AREA = (0.30, 0.14, 0.98, 0.90)
+NORM_ORDER_SCROLL_CENTER = (0.64, 0.52)
+
+# 耕作小屋区域
+NORM_FARM_EMPTY_HINT = (0.35, 0.88, 0.65, 0.94)
+NORM_FARM_CHEST_BTN = (0.695, 0.855, 0.755, 0.955)
+
+# 建筑管理 & 孵化柱区域
+NORM_BUILDING_GRID = (0.05, 0.14, 0.82, 0.88)
+NORM_HATCH_TITLE = (0.04, 0.13, 0.15, 0.20)
+NORM_HATCH_ACTION_BTN = (0.64, 0.79, 0.88, 0.89)
+NORM_HATCH_EGG_GRID_SLOTS: tuple[tuple[float, float], ...] = (
+    (0.305, 0.240),
+    (0.372, 0.240),
+    (0.438, 0.240),
+    (0.504, 0.240),
+    (0.570, 0.240),
+    (0.305, 0.385),
+    (0.372, 0.385),
+    (0.438, 0.385),
+)
 NORM_RESTAURANT_FEED_BTN = (0.8375, 0.8667, 0.8630, 0.9157)
 
 
@@ -48,10 +72,14 @@ NORM_RESTAURANT_FEED_BTN = (0.8375, 0.8667, 0.8630, 0.9157)
 class HomeDailyConfig:
     claim_buildings: bool = True
     claim_ranch: bool = True
+    submit_orders: bool = True
+    claim_farm: bool = True
     claim_hatch: bool = True
+    auto_place_eggs: bool = True
     feed_restaurant: bool = False
     feed_deficit_threshold: int = 100
     max_hatch_claims: int = 4
+    max_hatch_stations: int = 3
     dry_run: bool = False
 
     @classmethod
@@ -62,12 +90,43 @@ class HomeDailyConfig:
         return cls(
             claim_buildings=bool(data.get("claim_buildings", True)),
             claim_ranch=bool(data.get("claim_ranch", True)),
+            submit_orders=bool(data.get("submit_orders", True)),
+            claim_farm=bool(data.get("claim_farm", True)),
             claim_hatch=bool(data.get("claim_hatch", True)),
+            auto_place_eggs=bool(data.get("auto_place_eggs", True)),
             feed_restaurant=bool(data.get("feed_restaurant", False)),
             feed_deficit_threshold=int(data.get("feed_deficit_threshold", 100)),
             max_hatch_claims=int(data.get("max_hatch_claims", 4)),
+            max_hatch_stations=int(data.get("max_hatch_stations", 3)),
             dry_run=bool(data.get("dry_run", False)),
         )
+
+
+def _is_in_home_hub(img) -> bool:
+    """用中枢底部标签（建筑管理/订单看板/奇波餐桌）判定，避开左上角 MangoHud 遮挡。"""
+    return (
+        ocr_find_text(img, ("建筑管理",), (0.04, 0.62, 0.22, 0.75), exclude=()) is not None
+        or ocr_find_text(img, ("订单看板", "奇波餐桌", "耕作小屋"), (0.62, 0.88, 0.96, 0.97), exclude=()) is not None
+    )
+
+
+def open_home_hub(helper: _DailyHelper) -> bool:
+    """确保进入「家园中枢」界面，供 HomeDaily 与 MillAuto 复用。"""
+    if _is_in_home_hub(helper.grab()):
+        logger.info("[家园中枢] 当前已在家园中枢界面")
+        return True
+
+    logger.info("[家园中枢] 尝试按 G 呼出家园中枢")
+    helper.press_key("g", delay=1.0)
+    if helper.dry_run:
+        return True
+    if _is_in_home_hub(helper.grab()):
+        return True
+
+    logger.info("[家园中枢] 通过 ESC 菜单进入家园中枢")
+    helper.press_key("esc", delay=0.7)
+    helper.click_norm(NORM_MENU_HOME_BTN, helper.grab(), delay=1.1)
+    return _is_in_home_hub(helper.grab())
 
 
 class HomeDailyAction(CustomAction):
@@ -78,7 +137,7 @@ class HomeDailyAction(CustomAction):
         helper = _DailyHelper(context, dry_run=cfg.dry_run)
         logger.info("开始家园中枢日常 | config=%s", cfg)
 
-        if not self._enter_home_hub(helper) and not cfg.dry_run:
+        if not open_home_hub(helper) and not cfg.dry_run:
             logger.warning("[家园中枢] 未能进入家园中枢，跳过本次家园日常")
             return CustomAction.RunResult(success=True)
 
@@ -86,8 +145,17 @@ class HomeDailyAction(CustomAction):
             self._harvest_bubble(helper, "建筑一键收取", NORM_HUB_BUILDING_HARVEST_BUBBLE)
         if cfg.claim_ranch and not helper.stopping():
             self._harvest_bubble(helper, "牧场一键收取", NORM_HUB_RANCH_HARVEST_BUBBLE)
+        if cfg.submit_orders and not helper.stopping():
+            self._submit_orders(helper)
+        if cfg.claim_farm and not helper.stopping():
+            self._claim_farm(helper)
         if cfg.claim_hatch and not helper.stopping():
-            self._claim_hatch_station(helper, max_claims=cfg.max_hatch_claims)
+            self._process_hatch_stations(
+                helper,
+                max_stations=cfg.max_hatch_stations,
+                max_claims=cfg.max_hatch_claims,
+                auto_place_eggs=cfg.auto_place_eggs,
+            )
         if cfg.feed_restaurant and not helper.stopping():
             self._feed_restaurant(helper, deficit_threshold=cfg.feed_deficit_threshold)
 
@@ -96,27 +164,7 @@ class HomeDailyAction(CustomAction):
         return CustomAction.RunResult(success=True)
 
     def _is_in_home_hub(self, img) -> bool:
-        return ocr_find_text(img, ("家园中枢", "建筑管理", "奇波餐桌"), NORM_HUB_TITLE, exclude=()) is not None
-
-    def _enter_home_hub(self, helper: _DailyHelper) -> bool:
-        img = helper.grab()
-        if self._is_in_home_hub(img):
-            logger.info("[家园中枢] 当前已在家园中枢界面")
-            return True
-
-        # 优先尝试按 G（玩家在家园地图内时可直接呼出家园中枢）
-        logger.info("[家园中枢] 尝试按 G 呼出家园中枢")
-        helper.press_key("g", delay=0.9)
-        if helper.dry_run:
-            return True
-        if self._is_in_home_hub(helper.grab()):
-            return True
-
-        # 否则通过 ESC 菜单进入家园中枢
-        logger.info("[家园中枢] 通过 ESC 菜单进入家园中枢")
-        helper.press_key("esc", delay=0.6)
-        helper.click_norm(NORM_MENU_HOME_BTN, helper.grab(), delay=1.0)
-        return self._is_in_home_hub(helper.grab())
+        return _is_in_home_hub(img)
 
     def _dismiss_hub_popups(self, helper: _DailyHelper) -> None:
         for _ in range(4):
@@ -125,7 +173,6 @@ class HomeDailyAction(CustomAction):
                 return
             if helper.dismiss_claim_popup(img):
                 continue
-            # 收获结算或升级弹窗：点击底部空白处关闭
             helper.click_norm(NORM_BOTTOM_BLANK, img, delay=0.5)
 
     def _harvest_bubble(
@@ -144,39 +191,119 @@ class HomeDailyAction(CustomAction):
         helper.click_norm(bubble_box, img, delay=0.8)
         self._dismiss_hub_popups(helper)
 
-    def _claim_hatch_station(self, helper: _DailyHelper, max_claims: int) -> None:
-        logger.info("[家园中枢:孵化] 打开建筑管理查找孵化柱")
+    def _submit_orders(self, helper: _DailyHelper) -> None:
+        logger.info("[家园中枢:订单看板] 打开订单看板检查可提交订单")
         if helper.dry_run:
             return
-        img = helper.grab()
-        helper.click_norm(NORM_HUB_BUILDING_MANAGE_BTN, img, delay=0.8)
+        helper.click_norm(NORM_HUB_ORDER_BTN, helper.grab(), delay=0.9)
 
-        img = helper.grab()
-        hatch = ocr_find_text(img, ("孵化", "奇波孵化"), NORM_BUILDING_LIST)
-        if not hatch:
-            logger.info("[家园中枢:孵化] 当前列表未检测到孵化柱，返回中枢")
-            helper.press_key("esc", delay=0.5)
+        submitted = 0
+        for pass_idx in range(2):
+            for _ in range(6):
+                if helper.stopping():
+                    break
+                img = helper.grab()
+                if helper.dismiss_claim_popup(img):
+                    continue
+                hit = ocr_find_text(img, ("提交订单",), NORM_ORDER_CARDS_AREA, exclude=())
+                if not hit:
+                    break
+                logger.info("[家园中枢:订单看板] 点击 %s（第 %d 单）", hit[0], submitted + 1)
+                helper.click(*hit[1], delay=0.7)
+                helper.dismiss_claim_popup(helper.grab())
+                submitted += 1
+
+            if pass_idx == 0:
+                img = helper.grab()
+                h, w = img.shape[:2]
+                cx, cy = int(NORM_ORDER_SCROLL_CENTER[0] * w), int(NORM_ORDER_SCROLL_CENTER[1] * h)
+                helper.controller.post_swipe(cx, cy + 160, cx, cy - 220, 350).wait()
+                time.sleep(0.5)
+
+        logger.info("[家园中枢:订单看板] 共提交 %d 笔订单，返回中枢", submitted)
+        helper.press_key("esc", delay=0.6)
+
+    def _claim_farm(self, helper: _DailyHelper) -> None:
+        logger.info("[家园中枢:耕作小屋] 检查收获箱")
+        if helper.dry_run:
             return
+        helper.click_norm(NORM_HUB_FARM_BTN, helper.grab(), delay=0.9)
+        img = helper.grab()
+        empty = ocr_find_text(img, ("空空如也", "暂时还没有产物"), NORM_FARM_EMPTY_HINT, exclude=())
+        if empty:
+            logger.info("[家园中枢:耕作小屋] 收获箱为空，直接返回中枢")
+        else:
+            logger.info("[家园中枢:耕作小屋] 检测到产出，点击收获箱收取")
+            helper.click_norm(NORM_FARM_CHEST_BTN, img, delay=0.7)
+            helper.dismiss_claim_popup(helper.grab())
+        helper.press_key("esc", delay=0.6)
 
-        logger.info("[家园中枢:孵化] 打开 %s", hatch[0])
-        helper.click(*hatch[1], delay=0.8)
+    def _process_hatch_stations(
+        self,
+        helper: _DailyHelper,
+        max_stations: int,
+        max_claims: int,
+        auto_place_eggs: bool,
+    ) -> None:
+        logger.info("[家园中枢:孵化] 打开建筑管理查找待收取孵化柱")
+        if helper.dry_run:
+            return
+        helper.click_norm(NORM_HUB_BUILDING_MANAGE_BTN, helper.grab(), delay=0.9)
 
-        claimed = 0
-        for _ in range(max_claims):
-            if helper.stopping():
-                break
+        processed = 0
+        while processed < max_stations and not helper.stopping():
             img = helper.grab()
-            hit = ocr_find_text(img, ("领取", "收获", "完成"), NORM_HATCH_CLAIM_AREA)
-            if not hit:
+            ready_hit = ocr_find_text(img, ("待收取",), NORM_BUILDING_GRID, exclude=())
+            if not ready_hit:
                 break
-            logger.info("[家园中枢:孵化] 第 %d 次领取: %s", claimed + 1, hit[0])
-            helper.click(*hit[1], delay=0.9)
-            helper.click_norm(NORM_BOTTOM_BLANK, helper.grab(), delay=0.6)
-            claimed += 1
 
-        logger.info("[家园中枢:孵化] 本次完成 %d 次领取", claimed)
-        helper.press_key("esc", delay=0.5)
-        helper.press_key("esc", delay=0.5)
+            logger.info("[家园中枢:孵化] 打开第 %d 个待收取建筑 (%d, %d)", processed + 1, *ready_hit[1])
+            helper.click(ready_hit[1][0], ready_hit[1][1] - 80, delay=0.9)
+
+            detail_img = helper.grab()
+            if ocr_find_text(detail_img, ("孵化桩", "孵化效率", "完成孵化"), (0.0, 0.1, 0.9, 0.9), exclude=()) is None:
+                logger.info("[家园中枢:孵化] 当前打开建筑非孵化桩，返回建筑管理")
+                helper.press_key("esc", delay=0.6)
+                break
+
+            claimed = 0
+            for _ in range(max_claims):
+                if helper.stopping():
+                    break
+                cur = helper.grab()
+                finish_btn = ocr_find_text(cur, ("完成孵化",), NORM_HATCH_ACTION_BTN, exclude=())
+                if not finish_btn:
+                    break
+                logger.info("[家园中枢:孵化] 点击完成孵化（第 %d 颗）", claimed + 1)
+                helper.click(*finish_btn[1], delay=1.1)
+                # 关闭孵化结果动画/界面
+                for _ in range(3):
+                    after = helper.grab()
+                    if ocr_find_text(after, ("孵化桩",), NORM_HATCH_TITLE, exclude=()) is not None:
+                        break
+                    helper.click_norm(NORM_BOTTOM_BLANK, after, delay=0.6)
+                claimed += 1
+
+            placed = 0
+            if auto_place_eggs and claimed > 0:
+                cur = helper.grab()
+                h, w = cur.shape[:2]
+                for nx, ny in NORM_HATCH_EGG_GRID_SLOTS:
+                    if placed >= max_claims or helper.stopping():
+                        break
+                    helper.click(int(nx * w), int(ny * h), delay=0.35)
+                    start_btn = ocr_find_text(helper.grab(), ("开始孵化",), NORM_HATCH_ACTION_BTN, exclude=())
+                    if start_btn:
+                        logger.info("[家园中枢:孵化] 放入新蛋并点击开始孵化（第 %d 颗）", placed + 1)
+                        helper.click(*start_btn[1], delay=0.45)
+                        placed += 1
+
+            logger.info("[家园中枢:孵化] 本柱完成: 领取 %d 颗, 新放 %d 颗", claimed, placed)
+            helper.press_key("esc", delay=1.2)
+            processed += 1
+
+        logger.info("[家园中枢:孵化] 共处理 %d 个孵化柱，返回中枢", processed)
+        helper.press_key("esc", delay=0.6)
 
     def _feed_restaurant(self, helper: _DailyHelper, deficit_threshold: int) -> None:
         logger.info("[家园中枢:餐桌] 检查中枢饱食度")

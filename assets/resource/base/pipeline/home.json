@@ -5,10 +5,15 @@
     "custom_action": "HomeDaily",
     "custom_action_param": {
       "claim_buildings": true,
+      "claim_ranch": true,
+      "submit_orders": true,
+      "claim_farm": true,
       "claim_hatch": true,
+      "auto_place_eggs": true,
       "feed_restaurant": false,
       "feed_deficit_threshold": 100,
       "max_hatch_claims": 4,
+      "max_hatch_stations": 3,
       "dry_run": false
     }
   }

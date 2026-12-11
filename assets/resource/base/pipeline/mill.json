@@ -11,6 +11,7 @@
       "empty_sleep": 60.0,
       "stop_when_empty": false,
       "keep_awake": true,
+      "open_from_hub": true,
       "dry_run": false
     }
   }
