@@ -9,6 +9,7 @@
       "max_runs": 1,
       "battle_timeout_sec": 180.0,
       "min_stamina": 0,
+      "auto_battle": "auto",
       "dry_run": false
     }
   }

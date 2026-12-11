@@ -61,6 +61,7 @@ class CommissionConfig:
     max_runs: int = 1
     battle_timeout_sec: float = 180.0
     min_stamina: int = 0  # 0 表示按类别默认体力消耗判断
+    auto_battle: str = "auto"  # auto(自动区分已通关F1/未通关轮换) | f1(强制F1) | rotation(强制三槽轮换)
     dry_run: bool = False
 
     @classmethod
@@ -71,12 +72,16 @@ class CommissionConfig:
         category = str(data.get("category", "daily_material"))
         if category not in NORM_TAB_BOXES:
             raise ValueError(f"无效委托类别: {category}（可选: {', '.join(NORM_TAB_BOXES)}）")
+        auto_battle = str(data.get("auto_battle", "auto"))
+        if auto_battle not in ("auto", "f1", "rotation"):
+            raise ValueError(f"无效战斗模式: {auto_battle}（可选: auto, f1, rotation）")
         return cls(
             category=category,
             stage_name=str(data.get("stage_name", "银光闪闪")),
             max_runs=max(1, int(data.get("max_runs", 1))),
             battle_timeout_sec=float(data.get("battle_timeout_sec", 180.0)),
             min_stamina=int(data.get("min_stamina", 0)),
+            auto_battle=auto_battle,
             dry_run=bool(data.get("dry_run", False)),
         )
 
@@ -127,7 +132,14 @@ class CommissionDailyAction(CustomAction):
         logger.info("[委托] 选中关卡: %s", stage_hit[0])
         helper.click(*stage_hit[1], delay=0.6)
 
-        solo_hit = ocr_find_text(helper.grab(), ("单人挑战", "单人"), NORM_SOLO_BTN_BOX, exclude=())
+        detail_img = helper.grab()
+        stage_cleared = (
+            ocr_find_text(detail_img, ("已通关", "已达成", "自动战斗"), (0.62, 0.15, 0.98, 0.85), exclude=())
+            is not None
+        )
+        logger.info("[委托] 关卡状态判定: %s | 战斗模式=%s", "已通关" if stage_cleared else "未确认已通关", cfg.auto_battle)
+
+        solo_hit = ocr_find_text(detail_img, ("单人挑战", "单人"), NORM_SOLO_BTN_BOX, exclude=())
         if not solo_hit:
             logger.warning("[委托] 未找到「单人挑战」按钮，返回主界面")
             helper.ensure_main_screen()
@@ -140,7 +152,12 @@ class CommissionDailyAction(CustomAction):
 
         completed = 0
         while completed < cfg.max_runs and not helper.stopping():
-            finished = self._wait_and_settle_battle(helper, timeout_sec=cfg.battle_timeout_sec)
+            finished = self._wait_and_settle_battle(
+                helper,
+                timeout_sec=cfg.battle_timeout_sec,
+                auto_battle=cfg.auto_battle,
+                stage_cleared=stage_cleared,
+            )
             if not finished:
                 logger.warning("[委托] 战斗等待超时，尝试退出")
                 break
@@ -170,12 +187,25 @@ class CommissionDailyAction(CustomAction):
         finally:
             helper.controller.post_key_up(keycode).wait()
 
-    def _wait_and_settle_battle(self, helper: _DailyHelper, timeout_sec: float) -> bool:
-        """副本内全自动流程：前移按 F 开启挑战 → 三槽轮换战斗（E/Q/R + 普攻）→ 开箱领取结算。"""
+    def _wait_and_settle_battle(
+        self,
+        helper: _DailyHelper,
+        timeout_sec: float,
+        auto_battle: str = "auto",
+        stage_cleared: bool = False,
+    ) -> bool:
+        """副本内全自动流程：
+        - 前移按 F 开启挑战
+        - 已通关副本（或 F1 自动战斗激活成功）：按 F1 交由游戏内自动战斗，静默等待通关
+        - 未通关副本（不支持 F1）：自动降级为三槽轮换战斗（E/Q/R + 普攻 + 切人）
+        - 结束后追踪宝箱距离标志靠近按 F 开箱并点击领取结算
+        """
         deadline = time.time() + max(15.0, timeout_sec)
         slot_cycle = ("1", "2", "3")
         slot_idx = 0
         started_combat = False
+        f1_checked = False
+        using_f1_auto = auto_battle == "f1"
 
         # 等待加载进副本场景
         time.sleep(3.0)
@@ -237,7 +267,34 @@ class CommissionDailyAction(CustomAction):
                 helper.press_key("f", delay=0.8)
                 continue
 
-            # 5. 简单三槽轮换战斗（E / Q / R + 普攻 + 切人）
+            # 5. 区分已通关副本（F1 自动战斗）与未通关副本（三槽轮换）
+            if not f1_checked and auto_battle in ("auto", "f1"):
+                f1_checked = True
+                logger.info("[委托] 尝试按 F1 开启游戏内自动战斗...")
+                helper.press_key("f1", delay=0.7)
+                after_f1 = helper.grab()
+                auto_indicator = ocr_find_text(
+                    after_f1,
+                    ("自动战斗", "自动中", "关闭自动", "F1"),
+                    (0.70, 0.0, 1.0, 0.30),
+                    exclude=(),
+                )
+                if auto_battle == "f1" or stage_cleared or auto_indicator is not None:
+                    using_f1_auto = True
+                    logger.info(
+                        "[委托] 已启用 F1 自动战斗模式（cleared=%s, indicator=%s），静默等待通关",
+                        stage_cleared,
+                        auto_indicator[0] if auto_indicator else "none",
+                    )
+                else:
+                    using_f1_auto = False
+                    logger.info("[委托] 未检测到 F1 自动战斗（判定为未通关副本），切换三槽轮换战斗")
+
+            if using_f1_auto:
+                time.sleep(2.5)
+                continue
+
+            # 6. 未通关副本降级：三槽轮换战斗（E / Q / R + 普攻 + 切人）
             helper.press_key("e", delay=0.18)
             helper.press_key("q", delay=0.18)
             helper.press_key("r", delay=0.18)

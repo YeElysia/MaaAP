@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     comm.add_argument("--stage-name", default="银光闪闪", help="目标委托关卡名称（默认 银光闪闪）")
     comm.add_argument("--max-runs", type=int, default=1, help="最多挑战次数（默认 1）")
+    comm.add_argument(
+        "--auto-battle",
+        choices=("auto", "f1", "rotation"),
+        default="auto",
+        help="战斗模式：auto(已通关用F1自动战斗，未通关降级三槽轮换) / f1 / rotation",
+    )
     return parser
 
 
@@ -122,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                 "category": args.commission_category,
                 "stage_name": args.stage_name,
                 "max_runs": args.max_runs,
+                "auto_battle": args.auto_battle,
                 "dry_run": args.dry_run,
             }
         }
