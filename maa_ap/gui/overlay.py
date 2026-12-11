@@ -20,13 +20,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def _detect_game_window_rect(window_keyword: str = "azurpromilia") -> tuple[int, int, int, int] | None:
-    """在 Hyprland 下尝试定位游戏窗口 (x, y, w, h)，失败则返回 None。"""
+def _detect_game_window_info(window_keyword: str = "azurpromilia") -> tuple[int, int, int, int, int | None] | None:
+    """在 Hyprland 下定位游戏窗口 (x, y, w, h, workspace_id)，失败则返回 None。"""
     try:
-        from maa_ap.controllers.hyprland_uinput import HyprlandUInputController
+        from maa_ap.controllers.hyprland_uinput import _hyprland_env
 
-        ctrl = HyprlandUInputController(window_keyword=window_keyword, dry_run=True)
-        env = ctrl._build_env()
+        env = _hyprland_env()
         out = subprocess.check_output(["hyprctl", "clients", "-j"], env=env, text=True, timeout=2.0)
         clients = json.loads(out)
         kw = window_keyword.lower()
@@ -35,10 +34,59 @@ def _detect_game_window_rect(window_keyword: str = "azurpromilia") -> tuple[int,
             if kw in hay:
                 ax, ay = c.get("at", [0, 0])
                 sw, sh = c.get("size", [1920, 1080])
-                return int(ax), int(ay), int(sw), int(sh)
-    except Exception:
-        pass
+                ws = (c.get("workspace") or {}).get("id")
+                return int(ax), int(ay), int(sw), int(sh), (int(ws) if ws is not None else None)
+    except Exception as exc:
+        logger.debug("检测游戏窗口位置失败: %s", exc)
     return None
+
+
+def _compute_hud_pos(gx: int, gy: int, gw: int, gh: int, position: str, win_w: int = 360, win_h: int = 58) -> tuple[int, int]:
+    if position == "top_right":
+        return gx + max(16, gw - win_w - 24), gy + 78
+    if position == "bottom_left":
+        return gx + 24, gy + max(24, gh - win_h - 68)
+    # 默认 top_center：游戏顶部中央空白区，避开左上小地图和右上快捷键
+    return gx + max(16, (gw - win_w) // 2), gy + 14
+
+
+def _pin_hud_on_hyprland(hud_pid: int, ws_id: int | None, px: int, py: int) -> None:
+    """在 Hyprland 下将悬浮窗静默移至游戏工作区、精确定位并置顶（不抢游戏焦点）。"""
+    try:
+        from maa_ap.controllers.hyprland_uinput import _hyprland_env
+
+        env = _hyprland_env()
+        # 等待 tkinter 窗口被 Hyprland 映射
+        for _ in range(15):
+            out = subprocess.check_output(["hyprctl", "clients", "-j"], env=env, text=True, timeout=1.5)
+            clients = json.loads(out)
+            if any(int(c.get("pid", -1)) == hud_pid for c in clients):
+                break
+            time.sleep(0.1)
+        if ws_id is not None:
+            subprocess.run(
+                ["hyprctl", "dispatch", "movetoworkspacesilent", f"{ws_id},pid:{hud_pid}"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            )
+        subprocess.run(
+            ["hyprctl", "dispatch", "movewindowpixel", f"exact {px} {py},pid:{hud_pid}"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+        subprocess.run(
+            ["hyprctl", "dispatch", "pin", f"pid:{hud_pid}"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+    except Exception as exc:
+        logger.debug("Hyprland 置顶悬浮窗失败: %s", exc)
 
 
 class GameOverlayHUD:
@@ -55,12 +103,19 @@ class GameOverlayHUD:
         if self._proc is not None and self._proc.poll() is None:
             return True
 
-        env = os.environ.copy()
-        # 补齐 Wayland/X11 显示环境变量，确保从无图形环境终端也能拉起悬浮窗
+        from maa_ap.controllers.hyprland_uinput import _hyprland_env
+
+        env = _hyprland_env()
         if not env.get("DISPLAY"):
             env["DISPLAY"] = ":0"
-        rect = _detect_game_window_rect(self.window_keyword)
-        rect_arg = ",".join(str(v) for v in rect) if rect else ""
+        info = _detect_game_window_info(self.window_keyword)
+        rect_arg = ""
+        ws_id: int | None = None
+        px, py = 0, 0
+        if info:
+            gx, gy, gw, gh, ws_id = info
+            rect_arg = f"{gx},{gy},{gw},{gh}"
+            px, py = _compute_hud_pos(gx, gy, gw, gh, self.position)
         try:
             self._proc = subprocess.Popen(
                 [
@@ -76,6 +131,8 @@ class GameOverlayHUD:
                 stderr=subprocess.DEVNULL,
                 text=True,
             )
+            if info:
+                _pin_hud_on_hyprland(self._proc.pid, ws_id, px, py)
             return True
         except Exception as exc:
             logger.debug("启动游戏悬浮提示窗失败（不影响主任务运行）: %s", exc)
@@ -135,23 +192,14 @@ def _run_overlay_process(state_path: Path, position: str, rect_str: str) -> None
         pass
     root.configure(bg="#111827")
 
-    win_w, win_h = 340, 56
+    win_w, win_h = 360, 58
     if rect_str:
         gx, gy, gw, gh = (int(x) for x in rect_str.split(","))
     else:
         gx, gy = 0, 0
         gw, gh = root.winfo_screenwidth(), root.winfo_screenheight()
 
-    if position == "top_right":
-        px = gx + max(16, gw - win_w - 24)
-        py = gy + 78
-    elif position == "bottom_left":
-        px = gx + 24
-        py = gy + max(24, gh - win_h - 68)
-    else:  # 默认 top_center：游戏顶部中央空白区，避开左上小地图和右上快捷键
-        px = gx + max(16, (gw - win_w) // 2)
-        py = gy + 14
-
+    px, py = _compute_hud_pos(gx, gy, gw, gh, position, win_w, win_h)
     root.geometry(f"{win_w}x{win_h}+{px}+{py}")
 
     bar = tk.Frame(root, bg="#38bdf8", width=4)
