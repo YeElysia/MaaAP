@@ -54,6 +54,7 @@
 | **`ReturnHomeMenu`** | ✅ 实机跑通 | 自动点击标题页「开始旅程」、关闭领奖弹窗并按 `ESC` 回到主界面 |
 | **`HomeDaily`** | ✅ 实机跑通 | 全流程在「家园中枢」内完成：建筑/牧场一键收取、订单看板自动提交、耕作小屋收取、孵化柱领取+自动放蛋、餐桌饱食度检测喂饭 |
 | **`CommissionDaily`** | ✅ 实机跑通 | `F4` 每日委托与体力本：检查体力 → 自动选关单人挑战 → 已通关用 `F1` 自动战斗、未通关自动降级三槽轮换 → 寻箱开箱结算 |
+| **`ClearAllCommissions`** | ✅ 实机跑通 | 程序化遍历全部日常委托（基础材料/首领挑战/武备获取）的 I~VI 难度，通过右侧三星金条占比识别未满星副本，速切连携零体力自动全通关 |
 
 ---
 
@@ -87,8 +88,11 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 单独执行家园中枢收菜（可加 --feed-restaurant 开启餐桌喂饭）
 .venv/bin/maa-ap --task HomeDaily
 
-# 执行每日委托体力本（默认刷「银光闪闪」1 次）
+# 执行每日委托体力本（默认刷「银光闪闪」1 次，已通关自动用 F1）
 .venv/bin/maa-ap --task CommissionDaily --stage-name 银光闪闪 --max-runs 1
+
+# 程序化遍历全部未满星日常委托并零体力开荒全通关
+.venv/bin/maa-ap --task ClearAllCommissions
 
 # 执行磨坊自动收菜与生产
 .venv/bin/maa-ap --task MillAuto --start-recipe 新月薯泥 --qualities 1,2,3,4,5

@@ -10,6 +10,18 @@
       "battle_timeout_sec": 180.0,
       "min_stamina": 0,
       "auto_battle": "auto",
+      "claim_chest": true,
+      "dry_run": false
+    }
+  },
+  "ClearAllCommissions": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "ClearAllCommissions",
+    "custom_action_param": {
+      "categories": ["daily_material", "daily_boss", "daily_equipment"],
+      "max_clears": 50,
+      "battle_timeout_sec": 180.0,
       "dry_run": false
     }
   }

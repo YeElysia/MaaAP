@@ -11,6 +11,8 @@ import re
 import time
 from dataclasses import dataclass
 
+import cv2
+import numpy as np
 from maa.context import Context
 from maa.custom_action import CustomAction
 
@@ -18,6 +20,32 @@ from maa_ap.tasks.daily import _DailyHelper, norm_to_rect, ocr_find_text
 from maa_ap.vision.ocr import ocr_roi_texts
 
 logger = logging.getLogger(__name__)
+
+# 委托类别与关卡全集（参考 longer-sausage/ok-ap, AGPL-3.0）
+ALL_COMMISSION_STAGES: dict[str, tuple[str, ...]] = {
+    "daily_material": ("银光闪闪", "结晶萃取", "千锤百炼"),
+    "daily_boss": (
+        "无惧之战砧",
+        "温和的雷鸣",
+        "林间幻梦",
+        "凋零的挽歌",
+        "深巢梦魇",
+        "吞噬之渊",
+        "焚灼之域",
+    ),
+    "daily_equipment": (
+        "苍雷之卫",
+        "烈炎之佑",
+        "常青之庇",
+        "湍流之守",
+        "丘薮之陲",
+        "长风之护",
+        "厚岩之盾",
+        "严寒之屏",
+        "日月之捍",
+        "急炽之御",
+    ),
+}
 
 # 委托界面归一化坐标
 NORM_COMMISSION_ENTRY = (0.6635, 0.6713, 0.7042, 0.7074)
@@ -32,13 +60,39 @@ COMMISSION_COSTS: dict[str, int] = {
     "daily_equipment": 40,
 }
 
+# 右侧难度条（I~VI）与三星目标金条区域（实机 2560x1440 校准）
+DIFFICULTY_SLOT_XS: tuple[float, ...] = (0.753, 0.787, 0.822, 0.856, 0.891, 0.925)
+DIFFICULTY_SLOT_Y = 0.361
+NORM_OBJECTIVE_BARS_BOX = (0.725, 0.415, 0.955, 0.535)
+CLEARED_YELLOW_THRESHOLD = 0.35
+
 NORM_BOARD_POWER_BOX = (0.84, 0.02, 0.94, 0.06)
-NORM_STAGE_LABEL_BOX = (0.082, 0.45, 0.65, 0.78)
+NORM_STAGE_LABEL_BOX = (0.06, 0.45, 0.65, 0.78)
 NORM_SOLO_BTN_BOX = (0.80, 0.68, 0.97, 0.86)
 NORM_START_BTN_BOX = (0.72, 0.84, 0.93, 0.91)
 NORM_CHEST_CLAIM_BOX = (0.65, 0.65, 0.82, 0.74)
 NORM_RETURN_BTN_BOX = (0.58, 0.84, 0.74, 0.91)
 NORM_RETRY_BTN_BOX = (0.74, 0.84, 0.92, 0.91)
+
+
+def objective_yellow_ratio(img: np.ndarray) -> float:
+    """计算右侧 3 条挑战目标区域的金黄色像素占比（已满星约 0.45，未通关约 0.00）。"""
+    x1, y1, x2, y2 = norm_to_rect(img, NORM_OBJECTIVE_BARS_BOX)
+    patch = img[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([15, 55, 170]), np.array([38, 255, 255]))
+    return float((mask > 0).mean())
+
+
+def is_difficulty_selected(img: np.ndarray, slot_idx: int) -> bool:
+    """判断右侧难度条第 slot_idx 格（0..5）是否被金色选中环高亮（实机未选中为 0.000，选中约 0.051）。"""
+    sx = DIFFICULTY_SLOT_XS[slot_idx]
+    box = (sx - 0.016, DIFFICULTY_SLOT_Y - 0.025, sx + 0.016, DIFFICULTY_SLOT_Y + 0.025)
+    x1, y1, x2, y2 = norm_to_rect(img, box)
+    patch = img[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([15, 45, 130]), np.array([42, 255, 255]))
+    return float((mask > 0).mean()) >= 0.015
 
 
 def parse_stamina(texts: list[str]) -> int | None:
@@ -253,15 +307,18 @@ class CommissionDailyAction(CustomAction):
                 time.sleep(2.5)
                 continue
 
-            # 3. 未通关副本：检测左上角目标并前移按 F 触发挑战
-            objective = ocr_find_text(img, ("前往调查", "开启挑战"), (0.01, 0.08, 0.32, 0.22), exclude=())
-            if objective and not started_combat:
-                logger.info("[委托] 检测到目标 [%s]，前移并按 F 触发挑战", objective[0])
-                self._hold_key(helper, "w", 2.2)
-                helper.press_key("f", delay=0.5)
-                helper.press_key("f", delay=0.6)
-                started_combat = True
-                continue
+            # 3. 未通关副本：检测左上角目标或屏幕正前方距离标（防止亮色奇波翅膀遮挡白字导致漏识）
+            if not started_combat:
+                objective = ocr_find_text(img, ("前往调查", "开启挑战", "挑战目标"), (0.01, 0.06, 0.32, 0.22), exclude=())
+                front_marker = ocr_find_text(img, ("m",), (0.42, 0.20, 0.58, 0.48), exclude=("ms", "UID"))
+                if objective or front_marker:
+                    hit_label = objective[0] if objective else front_marker[0]
+                    logger.info("[委托] 检测到开战起点 [%s]，前移并按 F 触发挑战", hit_label)
+                    self._hold_key(helper, "w", 2.3)
+                    helper.press_key("f", delay=0.5)
+                    helper.press_key("f", delay=0.6)
+                    started_combat = True
+                    continue
 
             # 4. 战斗完成：目标切换为「打开宝箱，领取任务奖励」
             chest_obj = ocr_find_text(img, ("打开宝箱", "领取任务奖励"), (0.01, 0.08, 0.32, 0.22), exclude=())
@@ -333,3 +390,168 @@ class CommissionDailyAction(CustomAction):
             helper.click(1280, 720, delay=0.20)
         helper.press_key("e", delay=0.18)
         helper.press_key("r", delay=0.18)
+
+
+@dataclass
+class ClearAllConfig:
+    categories: tuple[str, ...] = ("daily_material", "daily_boss", "daily_equipment")
+    max_clears: int = 50
+    battle_timeout_sec: float = 180.0
+    dry_run: bool = False
+
+    @classmethod
+    def from_json(cls, raw: str) -> "ClearAllConfig":
+        if not raw:
+            return cls()
+        data = json.loads(raw)
+        cats = data.get("categories", ["daily_material", "daily_boss", "daily_equipment"])
+        if isinstance(cats, str):
+            cats = [c.strip() for c in cats.split(",") if c.strip()]
+        valid = tuple(c for c in cats if c in ALL_COMMISSION_STAGES)
+        return cls(
+            categories=valid or ("daily_material", "daily_boss", "daily_equipment"),
+            max_clears=max(1, int(data.get("max_clears", 50))),
+            battle_timeout_sec=float(data.get("battle_timeout_sec", 180.0)),
+            dry_run=bool(data.get("dry_run", False)),
+        )
+
+
+class ClearAllCommissionsAction(CustomAction):
+    """程序化遍历全部日常委托（材料/首领/武备），通过右侧三星金条占比识别未满星难度并零体力全通关。"""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        cfg = ClearAllConfig.from_json(argv.custom_action_param)
+        helper = _DailyHelper(context, dry_run=cfg.dry_run)
+        battle_runner = CommissionDailyAction()
+        logger.info("开始全委托开荒扫描 | categories=%s | max_clears=%d | dry_run=%s",
+                    cfg.categories, cfg.max_clears, cfg.dry_run)
+
+        cleared_total = 0
+        for category in cfg.categories:
+            if cleared_total >= cfg.max_clears or helper.stopping():
+                break
+            stages = ALL_COMMISSION_STAGES[category]
+            logger.info("[全通关] 进入类别: %s（共 %d 个关卡）", category, len(stages))
+
+            for stage_name in stages:
+                if cleared_total >= cfg.max_clears or helper.stopping():
+                    break
+                if not self._ensure_daily_commission_tab(helper, category):
+                    logger.warning("[全通关] 无法打开日常委托类别 %s，跳过", category)
+                    break
+
+                if not self._select_stage_with_scroll(helper, stage_name):
+                    logger.warning("[全通关] 未找到关卡「%s」，跳过", stage_name)
+                    continue
+
+                # 逐个扫描该关卡 I~VI 难度
+                for diff_idx in range(len(DIFFICULTY_SLOT_XS)):
+                    if cleared_total >= cfg.max_clears or helper.stopping():
+                        break
+                    img = helper.grab()
+                    h, w = img.shape[:2]
+                    sx = int(DIFFICULTY_SLOT_XS[diff_idx] * w)
+                    sy = int(DIFFICULTY_SLOT_Y * h)
+                    helper.click(sx, sy, delay=0.55)
+                    if cfg.dry_run:
+                        break
+
+                    after_img = helper.grab()
+                    if not is_difficulty_selected(after_img, diff_idx):
+                        logger.info("[全通关] %s 难度 %d 未解锁，结束该关卡扫描", stage_name, diff_idx + 1)
+                        break
+
+                    y_ratio = objective_yellow_ratio(after_img)
+                    if y_ratio >= CLEARED_YELLOW_THRESHOLD:
+                        logger.info("[全通关] %s 难度 %d 已满星（金条占比 %.2f），跳过", stage_name, diff_idx + 1, y_ratio)
+                        continue
+
+                    logger.info("[全通关] 发现未满星副本：%s 难度 %d（金条占比 %.2f），开始零体力开荒！",
+                                stage_name, diff_idx + 1, y_ratio)
+
+                    solo_hit = ocr_find_text(after_img, ("单人挑战", "单人"), NORM_SOLO_BTN_BOX, exclude=())
+                    if not solo_hit:
+                        logger.warning("[全通关] 未找到「单人挑战」按钮，跳过 %s 难度 %d", stage_name, diff_idx + 1)
+                        continue
+                    helper.click(*solo_hit[1], delay=0.9)
+
+                    start_hit = ocr_find_text(helper.grab(), ("开始挑战", "出战", "开始"), NORM_START_BTN_BOX, exclude=())
+                    if start_hit:
+                        helper.click(*start_hit[1], delay=1.2)
+
+                    ok = battle_runner._wait_and_settle_battle(
+                        helper,
+                        timeout_sec=cfg.battle_timeout_sec,
+                        auto_battle="rotation",
+                        stage_cleared=False,
+                        claim_chest=False,
+                    )
+                    if ok:
+                        cleared_total += 1
+                        logger.info("[全通关] 成功通关 %s 难度 %d（累计通关 %d 个，0 体力消耗）",
+                                    stage_name, diff_idx + 1, cleared_total)
+                    else:
+                        logger.warning("[全通关] %s 难度 %d 战斗超时，按 ESC 退出", stage_name, diff_idx + 1)
+                        helper.press_key("esc", delay=0.9)
+                        confirm = ocr_find_text(helper.grab(), ("确定", "确认", "退出", "离开"), (0.45, 0.50, 0.78, 0.75), exclude=())
+                        if confirm:
+                            helper.click(*confirm[1], delay=2.0)
+
+                    # 退出副本加载回大世界后，重新进入日常委托与当前关卡以继续检测下一难度
+                    time.sleep(4.5)
+                    if not self._ensure_daily_commission_tab(helper, category):
+                        break
+                    if not self._select_stage_with_scroll(helper, stage_name):
+                        break
+
+        helper.ensure_main_screen()
+        logger.info("全委托开荒扫描结束，本次共通关 %d 个未满星难度", cleared_total)
+        return CustomAction.RunResult(success=True)
+
+    def _ensure_daily_commission_tab(self, helper: _DailyHelper, category: str) -> bool:
+        """确保处于日常委托界面并切到目标类别（基础材料/首领挑战/武备获取）。"""
+        img = helper.grab()
+        in_daily = ocr_find_text(img, ("基础材料", "首领挑战", "武备获取"), (0.20, 0.90, 0.80, 0.99), exclude=())
+        if not in_daily:
+            helper.ensure_main_screen()
+            helper.press_key("f4", delay=2.2)
+            if helper.dry_run:
+                return True
+            img = helper.grab()
+            daily_entry = ocr_find_text(img, ("日常委托",), (0.55, 0.55, 0.95, 0.82), exclude=())
+            if daily_entry:
+                helper.click(*daily_entry[1], delay=1.2)
+            else:
+                helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=1.2)
+            img = helper.grab()
+
+        helper.click_norm(NORM_TAB_BOXES[category], img, delay=0.8)
+        return True
+
+    def _select_stage_with_scroll(self, helper: _DailyHelper, stage_name: str) -> bool:
+        """在左侧横向卡片列表中查找并选中目标关卡（支持先回左端再向右翻页）。"""
+        if helper.dry_run:
+            return True
+
+        img = helper.grab()
+        hit = ocr_find_text(img, (stage_name,), NORM_STAGE_LABEL_BOX, exclude=())
+        if hit:
+            helper.click(*hit[1], delay=0.7)
+            return True
+
+        h, w = img.shape[:2]
+        cy = int(0.50 * h)
+        # 先往左滑回起点，再逐步向右滑动查找
+        for _ in range(2):
+            helper.controller.post_swipe(int(0.18 * w), cy, int(0.56 * w), cy, 320).wait()
+            time.sleep(0.45)
+
+        for _ in range(6):
+            img = helper.grab()
+            hit = ocr_find_text(img, (stage_name,), NORM_STAGE_LABEL_BOX, exclude=())
+            if hit:
+                helper.click(*hit[1], delay=0.7)
+                return True
+            helper.controller.post_swipe(int(0.56 * w), cy, int(0.18 * w), cy, 350).wait()
+            time.sleep(0.55)
+        return False

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from maa_ap.app import MaaAPApp
 from maa_ap.controllers import MockController, create_controller
-from maa_ap.tasks.commission import parse_stamina
+from maa_ap.tasks.commission import is_difficulty_selected, objective_yellow_ratio, parse_stamina
 
 
 def test_parse_stamina():
@@ -56,6 +56,33 @@ def test_commission_daily_dry_run_smoke(tmp_path: Path):
         )
         assert ok is True
         assert any(ev[0] == "screencap" for ev in controller.events)
+    finally:
+        app.close()
+
+
+def test_clear_all_commissions_dry_run_smoke(tmp_path: Path):
+    import numpy as np
+
+    blank = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    assert objective_yellow_ratio(blank) == 0.0
+    assert is_difficulty_selected(blank, 0) is False
+
+    controller = MockController(frame=blank)
+    app = MaaAPApp(controller=controller, log_dir=tmp_path / "debug")
+    try:
+        ok = app.run_task(
+            "ClearAllCommissions",
+            pipeline_override={
+                "ClearAllCommissions": {
+                    "custom_action_param": {
+                        "categories": ["daily_material"],
+                        "max_clears": 1,
+                        "dry_run": True,
+                    }
+                }
+            },
+        )
+        assert ok is True
     finally:
         app.close()
 

@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--task",
         default="MillAuto",
-        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / CommissionDaily / ReturnHomeMenu）",
+        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / CommissionDaily / ClearAllCommissions / ReturnHomeMenu）",
     )
     parser.add_argument(
         "--controller",
@@ -131,6 +131,13 @@ def main(argv: list[str] | None = None) -> int:
                 "max_runs": args.max_runs,
                 "auto_battle": args.auto_battle,
                 "claim_chest": not args.no_claim_chest,
+                "dry_run": args.dry_run,
+            }
+        }
+    elif args.task == "ClearAllCommissions":
+        override["ClearAllCommissions"] = {
+            "custom_action_param": {
+                "max_clears": args.max_runs if args.max_runs > 1 else 50,
                 "dry_run": args.dry_run,
             }
         }
