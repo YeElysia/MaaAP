@@ -1,0 +1,25 @@
+MaaAP Third-Party Notices & Attributions
+========================================
+
+MaaAP is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only).
+See LICENSE for the full license text.
+
+This project builds upon or references the following open-source projects:
+
+1. MaaFramework (https://github.com/MaaXYZ/MaaFramework)
+   License: LGPL-3.0
+   Usage: Core computer-vision automation engine, Pipeline runtime, and CustomController/CustomAction interfaces.
+
+2. ok-ap (https://github.com/longer-sausage/ok-ap)
+   License: AGPL-3.0
+   Usage: Reference for Azur Promilia UI navigation topology (ESC/F2/F4/F5/F6 hotkeys),
+   normalized screen ROI ratios, and daily claim workflow ordering (mail -> shop -> active -> battle pass)
+   in maa_ap/tasks/daily.py.
+
+3. RapidOCR (https://github.com/RapidAI/RapidOCR)
+   License: Apache-2.0
+   Usage: Local ONNX OCR inference for Chinese UI text, countdown timers, and stock counts.
+
+4. OpenCV (https://github.com/opencv/opencv)
+   License: Apache-2.0
+   Usage: Image decoding, resizing, and template matching.

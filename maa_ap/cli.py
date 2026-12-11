@@ -100,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
                 "dry_run": args.dry_run,
             }
         }
+    elif args.task in ("DailyRoutine", "DailyClaim", "ReturnHomeMenu"):
+        override["ReturnHomeMenu"] = {"custom_action_param": {"max_steps": 4, "dry_run": args.dry_run}}
+        override["DailyClaim"] = {"custom_action_param": {"dry_run": args.dry_run}}
 
     try:
         ok = app.run_task(args.task, pipeline_override=override)

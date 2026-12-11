@@ -64,14 +64,19 @@ MaaAP/
 
 ## 🗺️ 路线图
 
-- [x] Linux Hyprland + `uinput` 自定义控制器
+- [x] Linux Hyprland + `uinput` 自定义控制器（支持自动发现 `HYPRLAND_INSTANCE_SIGNATURE` 与 `WAYLAND_DISPLAY`）
 - [x] `MillAuto` 磨坊无轮询定时收菜与自动补单
-- [x] `DailyRoutine` 日常一条龙 Pipeline 骨架与离线测试
-- [ ] 全局主界面识别与弹窗兜底路由（`ReturnHomeMenu`）
-- [ ] 日常模块模板与流程补全（邮件、商城、家园餐桌/孵化桩/农田/牧场、日常领奖）
+- [x] `DailyRoutine` 核心日常收菜（回主界面 → 邮件一键领取/删已读 → 商城免费礼盒 → 日常/周常活跃 → 大月卡任务与奖励）
+- [ ] 家园扩展模块（餐桌、孵化桩、牧场、农田自动浇水补种）
+- [ ] 每日委托与体力本自动战斗
 - [ ] Windows (`Win32Controller`) 与安卓 (`AdbController`) 入口适配
+
+## 🙏 鸣谢与参考说明
+
+- [**MaaFramework**](https://github.com/MaaXYZ/MaaFramework)（LGPL-3.0）：核心跨平台视觉自动化框架与 Pipeline 引擎。
+- [**ok-ap**](https://github.com/longer-sausage/ok-ap)（AGPL-3.0）：`maa_ap/tasks/daily.py` 中的日常收菜流程顺序（邮件 → 商城免费礼盒 → 日常/周常活跃 → 大月卡）、快捷键映射（`ESC`/`F2`/`F4`/`F5`/`F6`）与界面归一化坐标区域参考自该开源项目，详见 [`NOTICE`](NOTICE)。
+- [**RapidOCR**](https://github.com/RapidAI/RapidOCR)（Apache-2.0）与 [**OpenCV**](https://github.com/opencv/opencv)（Apache-2.0）：本地 OCR 与图像处理支持。
 
 ## 📄 开源协议
 
-本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE) 开源。
-上游核心引擎 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 基于 LGPL-3.0 协议分发。
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE) 开源，完整第三方许可声明见 [`NOTICE`](NOTICE)。

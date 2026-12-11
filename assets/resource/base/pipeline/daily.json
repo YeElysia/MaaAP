@@ -7,63 +7,31 @@
       "message": "开始执行《蓝色星原：旅谣》日常一条龙"
     },
     "next": [
-      "DailyMail",
-      "DailyShop",
-      "DailyHome",
-      "DailyCommission",
-      "DailyReward"
+      "ReturnHomeMenu"
     ]
   },
-  "DailyMail": {
+  "DailyClaim": {
     "recognition": "DirectHit",
     "action": "Custom",
-    "custom_action": "LogMarker",
+    "custom_action": "DailyClaim",
     "custom_action_param": {
-      "message": "[骨架占位] 邮件一键领取（待补充游戏内界面模板与坐标）"
+      "claim_mail": true,
+      "delete_read_mail": true,
+      "claim_shop": true,
+      "claim_active": true,
+      "claim_battle_pass": true,
+      "dry_run": false
     },
     "next": [
-      "DailyShop"
+      "DailyFinish"
     ]
   },
-  "DailyShop": {
+  "DailyFinish": {
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "LogMarker",
     "custom_action_param": {
-      "message": "[骨架占位] 商城每日免费/限购（待补充模板）"
-    },
-    "next": [
-      "DailyHome"
-    ]
-  },
-  "DailyHome": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "LogMarker",
-    "custom_action_param": {
-      "message": "[骨架占位] 家园餐桌 / 孵化桩 / 牧场 / 农田（待补充模板）"
-    },
-    "next": [
-      "DailyCommission"
-    ]
-  },
-  "DailyCommission": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "LogMarker",
-    "custom_action_param": {
-      "message": "[骨架占位] 每日委托与体力本（待补充模板）"
-    },
-    "next": [
-      "DailyReward"
-    ]
-  },
-  "DailyReward": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "LogMarker",
-    "custom_action_param": {
-      "message": "[骨架占位] 每日活跃度与通行证领奖（待补充模板）"
+      "message": "日常收菜全部完成"
     }
   }
 }

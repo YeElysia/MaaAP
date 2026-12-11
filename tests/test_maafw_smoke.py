@@ -10,8 +10,16 @@ def test_daily_routine_pipeline_smoke(tmp_path: Path):
     controller = MockController()
     app = MaaAPApp(controller=controller, log_dir=tmp_path / "debug")
     try:
-        assert app.run_task("DailyRoutine") is True
+        ok = app.run_task(
+            "DailyRoutine",
+            pipeline_override={
+                "ReturnHomeMenu": {"custom_action_param": {"max_steps": 1, "dry_run": True}},
+                "DailyClaim": {"custom_action_param": {"dry_run": True}},
+            },
+        )
+        assert ok is True
         assert ("connect",) in controller.events
+        assert any(ev[0] == "screencap" for ev in controller.events)
     finally:
         app.close()
 

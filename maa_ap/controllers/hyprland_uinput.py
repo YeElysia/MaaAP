@@ -45,19 +45,21 @@ UI_DEV_CREATE = 0x5501
 UI_DEV_DESTROY = 0x5502
 
 # 常用游戏交互按键（Linux evdev KEY_* 编码）
-COMMON_KEYCODES: tuple[int, ...] = (
-    1,    # KEY_ESC
-    2, 3, 4, 5, 6, 7, 8, 9, 10, 11,  # 1..0
-    14,   # KEY_BACKSPACE
-    15,   # KEY_TAB
-    16, 17, 18, 19,  # Q W E R
-    28,   # KEY_ENTER
-    30, 31, 32, 33,  # A S D F
-    42,   # KEY_LEFTSHIFT
-    50,   # KEY_M (Map)
-    57,   # KEY_SPACE
-    59, 60, 61, 62,  # F1..F4
-)
+KEY_NAME_TO_EVDEV: dict[str, int] = {
+    "esc": 1,
+    "1": 2, "2": 3, "3": 4, "4": 5, "5": 6,
+    "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+    "backspace": 14,
+    "tab": 15,
+    "q": 16, "w": 17, "e": 18, "r": 19,
+    "enter": 28,
+    "a": 30, "s": 31, "d": 32, "f": 33,
+    "shift": 42,
+    "m": 50,
+    "space": 57,
+    "f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
+}
+COMMON_KEYCODES: tuple[int, ...] = tuple(KEY_NAME_TO_EVDEV.values())
 
 
 @dataclass(frozen=True)
@@ -70,13 +72,47 @@ class WindowGeometry:
     desktop_height: int
 
 
+def _hyprland_env() -> dict[str, str]:
+    """构建包含 HYPRLAND_INSTANCE_SIGNATURE / WAYLAND_DISPLAY 的子进程环境变量。
+
+    便于从 SSH、cron 或无图形环境变量的终端直接调用 hyprctl 与 grim。
+    """
+    env = os.environ.copy()
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+
+    if not env.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        hypr_dir = os.path.join(runtime_dir, "hypr")
+        if os.path.isdir(hypr_dir):
+            candidates = sorted(
+                (
+                    os.path.join(hypr_dir, d)
+                    for d in os.listdir(hypr_dir)
+                    if os.path.isdir(os.path.join(hypr_dir, d))
+                ),
+                key=os.path.getmtime,
+                reverse=True,
+            )
+            if candidates:
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(candidates[0])
+
+    if not env.get("WAYLAND_DISPLAY"):
+        for name in ("wayland-1", "wayland-0"):
+            if os.path.exists(os.path.join(runtime_dir, name)):
+                env["WAYLAND_DISPLAY"] = name
+                break
+
+    return env
+
+
 def query_hyprland_geometry(window_keyword: str = "azurpromilia") -> WindowGeometry:
     """通过 hyprctl 查询游戏窗口位置尺寸与总桌面逻辑分辨率。"""
-    monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"]))
+    env = _hyprland_env()
+    monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], env=env))
     desktop_w = max(m["x"] + int(m["width"] / m.get("scale", 1)) for m in monitors)
     desktop_h = max(m["y"] + int(m["height"] / m.get("scale", 1)) for m in monitors)
 
-    clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"]))
+    clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], env=env))
     keyword = window_keyword.lower()
     for client in clients:
         cls = (client.get("class") or "").lower()
@@ -99,7 +135,7 @@ def query_hyprland_geometry(window_keyword: str = "azurpromilia") -> WindowGeome
 def get_hyprland_cursor_pos() -> tuple[int, int] | None:
     """读取当前 Hyprland 光标逻辑坐标，用于操作后恢复光标或空闲检测。"""
     try:
-        raw = subprocess.check_output(["hyprctl", "cursorpos"]).decode().strip()
+        raw = subprocess.check_output(["hyprctl", "cursorpos"], env=_hyprland_env()).decode().strip()
         x_str, y_str = raw.split(",")
         return int(x_str.strip()), int(y_str.strip())
     except Exception:
@@ -281,7 +317,10 @@ class HyprlandUInputController(CustomController):
         if self.geometry is None:
             raise RuntimeError("控制器尚未连接")
         geom = f"{self.geometry.x},{self.geometry.y} {self.geometry.width}x{self.geometry.height}"
-        raw = subprocess.check_output(["grim", "-g", geom, "-"])
+        try:
+            raw = subprocess.check_output(["grim", "-g", geom, "-"], env=_hyprland_env(), timeout=5.0)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("grim 截屏超时（可能处于锁屏或显示器休眠状态）") from exc
         arr = np.frombuffer(raw, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:
@@ -361,6 +400,7 @@ class HyprlandUInputController(CustomController):
             return
         subprocess.run(
             ["hyprctl", "dispatch", 'hl.dsp.dpms({ action = "on" })'],
+            env=_hyprland_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
