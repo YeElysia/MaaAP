@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -126,3 +128,50 @@ def perceptual_hash(img: np.ndarray, norm_box: tuple[float, float, float, float]
 
 def hamming_distance(h1: int, h2: int) -> int:
     return (h1 ^ h2).bit_count()
+
+
+def is_loading_screen(img: np.ndarray) -> bool:
+    """检测全黑/深灰波纹/纯白加载过场画面（方差极低且无 UI 细节），避免加载期误操作。"""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (64, 36), interpolation=cv2.INTER_AREA)
+    std = float(small.std())
+    mean = float(small.mean())
+    # 纯黑/深灰过场或纯白过场方差都很低
+    return std < 14.0 and (mean < 75.0 or mean > 225.0)
+
+
+def wait_ui_stable(
+    grab_fn: Callable[[], np.ndarray],
+    norm_box: tuple[float, float, float, float] = (0.05, 0.05, 0.95, 0.95),
+    timeout_sec: float = 3.0,
+    interval_sec: float = 0.15,
+    max_hamming: int = 2,
+    required_stable_frames: int = 2,
+    stopping_fn: Callable[[], bool] | None = None,
+) -> np.ndarray:
+    """等待画面脱离加载页且连续多帧 dHash 变化不超过阈值，替代硬编码长 sleep。"""
+    deadline = time.time() + max(0.2, timeout_sec)
+    last_hash: int | None = None
+    stable_count = 0
+    latest = grab_fn()
+
+    while time.time() < deadline:
+        if stopping_fn and stopping_fn():
+            break
+        latest = grab_fn()
+        if is_loading_screen(latest):
+            last_hash = None
+            stable_count = 0
+            time.sleep(interval_sec)
+            continue
+        cur_hash = perceptual_hash(latest, norm_box)
+        if last_hash is not None and hamming_distance(last_hash, cur_hash) <= max_hamming:
+            stable_count += 1
+            if stable_count >= required_stable_frames:
+                return latest
+        else:
+            stable_count = 0
+        last_hash = cur_hash
+        time.sleep(interval_sec)
+
+    return latest

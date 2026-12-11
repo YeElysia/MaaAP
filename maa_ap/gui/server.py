@@ -97,6 +97,11 @@ def _make_handler(runner: QueueRunner):
                     self._send_json(HTTPStatus.OK, {"ok": True})
                     return
 
+                if self.path == "/api/daily-state/reset":
+                    state = runner.reset_daily_state()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "daily_state": state})
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})

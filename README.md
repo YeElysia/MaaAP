@@ -41,7 +41,8 @@
 - **MaaFramework 引擎驱动**：采用声明式 JSON Pipeline 状态机与 Python `CustomAction` 混编，界面微调无需重写大量流程代码，天然支持跨平台控制器复用。
 - **Linux Hyprland 原生支持**：内置 `HyprlandUInputController`（自动发现 `HYPRLAND_INSTANCE_SIGNATURE` 与 `WAYLAND_DISPLAY`，使用 `grim` 截屏 + `/dev/uinput` 虚拟键鼠，自带截屏超时保护与防熄屏保活）。
 - **无轮询定时磨坊**：通过 `RapidOCR` 读取预计制作时间与队列倒计时，等待期间 **0 截屏、0 OCR、0 鼠标操作**，到点批量收菜补单；原料不足自动扫描并切换 1～5 星品质，全部磨完自动顺延下一配方。
-- **实机验证的日常收菜**：支持从标题页「开始旅程」进入、自动退出二级菜单回主界面，按顺序完成邮件、商城免费礼盒、日常/周常活跃与大月卡一键领奖。
+- **轻量非 OCR 视觉层与动态稳帧**：高频页面检测与按钮状态优先走 ~1ms 模板匹配 / HSV 金色按钮 / 红点连通域与 `wait_ui_stable` 帧稳检测；仅在需要读文本时按需触发 OCR；同时开启 `Tasker.set_save_on_error(True)` 失败自动保存现场截图。
+- **每日完成状态持久化与 BFS 页面路由**：内置 `daily_state.json`（按游戏凌晨 04:00 刷新），队列中断重跑自动跳过今日已完成日常；提供轻量 `PageGraph` BFS 页面路由（`maa_ap/navigator.py`）。
 
 ---
 
@@ -53,6 +54,7 @@
 | **`DailyRoutine`** | ✅ 实机跑通 | 日常收菜一条龙：回主界面 → 邮件一键领取/删已读 → 商城免费礼盒 → 日常/周常活跃 → 大月卡 → 家园中枢全套 |
 | **`ReturnHomeMenu`** | ✅ 实机跑通 | 自动点击标题页「开始旅程」、关闭领奖弹窗并按 `ESC` 回到主界面 |
 | **`HomeDaily`** | ✅ 实机跑通 | 全流程在「家园中枢」内完成：建筑/牧场一键收取、订单看板自动提交、耕作小屋收取、孵化柱领取+自动放蛋、餐桌饱食度检测喂饭 |
+| **`SeedShop`** | 🧪 离线冒烟 | 唯一需要进家园的任务：按 `H` 复位家园出生点 → `W+D` 步行至栗栗花小铺 → 批量购买每日限购种子（待实机微调坐标） |
 | **`CommissionDaily`** | ✅ 实机跑通 | `F4` 每日委托与体力本：检查体力 → 自动选关单人挑战 → 已通关用 `F1` 自动战斗、未通关自动降级三槽轮换 → 寻箱开箱结算 |
 | **`ClearAllCommissions`** | ✅ 实机跑通 | 程序化遍历全部日常委托（基础材料/首领挑战/武备获取）的 I~VI 难度，通过右侧三星金条占比识别未满星副本，速切连携零体力自动全通关 |
 
@@ -91,8 +93,11 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/maa-ap --task DailyRoutine --dry-run
 .venv/bin/maa-ap --task DailyRoutine
 
-# 单独执行家园中枢收菜（可加 --feed-restaurant 开启餐桌喂饭）
+# 单独执行家园中枢收菜（默认开启餐桌喂饭与补种，可加 --no-feed-restaurant 关闭）
 .venv/bin/maa-ap --task HomeDaily
+
+# 进家园购买每日限购种子（默认新月薯/红茄/派派种子，可自定义 --seeds）
+.venv/bin/maa-ap --task SeedShop --seeds 新月薯种子,红茄种子,派派种子 --dry-run
 
 # 执行每日委托体力本（默认刷「银光闪闪」1 次，已通关自动用 F1）
 .venv/bin/maa-ap --task CommissionDaily --stage-name 银光闪闪 --max-runs 1
@@ -143,15 +148,16 @@ MaaAP/
 - [x] `HomeDaily` 家园中枢日常收菜（建筑/牧场一键收取、孵化柱领取、餐桌饱食度检测喂饭）
 - [x] `CommissionDaily` 每日委托与体力本自动化
 - [x] 跨平台控制器入口适配（`auto` / `hyprland` / `win32` / `adb` / `mock`）
-- [x] 本机 Web 图形管理界面（`--gui`）与可视化任务顺序编排、配置持久化（`user_config.json`）与无头队列执行（`--run-queue`）
-- [ ] 家园进图买种子模块（`SeedShop`）
+- [x] 本机 Web 图形管理界面（`--gui`）与可视化任务顺序编排、配置持久化（`user_config.json`）、每日完成跳过（`daily_state.json`，04:00 刷新）与无头队列执行（`--run-queue`）
+- [x] 家园进图买种子模块（`SeedShop`）与轻量 `PageGraph` BFS 页面路由
+- [ ] `SeedShop` 实机走位与买种子坐标微调
 
 ---
 
 ## 🙏 鸣谢与参考
 
 - [**MaaFramework**](https://github.com/MaaXYZ/MaaFramework)（LGPL-3.0）— 核心跨平台视觉自动化框架与 Pipeline 引擎。
-- [**ok-ap**](https://github.com/longer-sausage/ok-ap)（AGPL-3.0）— `maa_ap/tasks/daily.py` 中的日常收菜流程顺序（邮件 → 商城免费礼盒 → 日常/周常活跃 → 大月卡）、快捷键映射（`ESC`/`F2`/`F4`/`F5`/`F6`）与界面归一化坐标区域参考自该开源项目，详见 [`NOTICE`](NOTICE)。
+- [**ok-ap**](https://github.com/longer-sausage/ok-ap)（AGPL-3.0）— `maa_ap/tasks/daily.py`、`maa_ap/tasks/seed_shop.py` 与 `maa_ap/navigator.py` 中的日常收菜流程顺序、进家园买种子流程、快捷键映射（`ESC`/`F2`/`F4`/`F5`/`F6`/`H`）、界面归一化坐标区域与页面拓扑路由思路参考自该开源项目，详见 [`NOTICE`](NOTICE)。
 - [**RapidOCR**](https://github.com/RapidAI/RapidOCR)（Apache-2.0）与 [**OpenCV**](https://github.com/opencv/opencv)（Apache-2.0）— 本地 ONNX OCR 与图像处理支持。
 
 ---

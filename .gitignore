@@ -15,4 +15,5 @@ debug/
 # Local user configs / temporary captures
 local_config.json
 user_config.json
+daily_state.json
 captures/

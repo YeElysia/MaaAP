@@ -5,6 +5,7 @@ from .common import LogMarkerAction
 from .daily import DailyClaimAction, ReturnHomeAction
 from .home import HomeDailyAction
 from .mill import MillAutoAction
+from .seed_shop import SeedShopAction
 
 __all__ = [
     "ClearAllCommissionsAction",
@@ -14,4 +15,5 @@ __all__ = [
     "LogMarkerAction",
     "MillAutoAction",
     "ReturnHomeAction",
+    "SeedShopAction",
 ]

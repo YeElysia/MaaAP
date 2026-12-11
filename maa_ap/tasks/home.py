@@ -127,22 +127,22 @@ def open_home_hub(helper: _DailyHelper) -> bool:
     menu_hub = ocr_find_text(img, ("家园中枢",), (0.24, 0.85, 0.36, 0.97), exclude=())
     if menu_hub:
         logger.info("[家园中枢] 在菜单中直接点击家园中枢")
-        helper.click(*menu_hub[1], delay=1.1)
-        return True if helper.dry_run else _is_in_home_hub(helper.grab())
+        helper.click(*menu_hub[1], delay=0.4)
+        return True if helper.dry_run else _is_in_home_hub(helper.wait_stable(timeout_sec=1.6))
 
     # 先轻点窗口中心激活焦点（避免 Hyprland 下按键发到其他窗口），再按 G
     logger.info("[家园中枢] 激活游戏焦点并尝试按 G 呼出家园中枢")
-    helper.click(1280, 720, delay=0.25)
-    helper.press_key("g", delay=1.1)
+    helper.click(1280, 720, delay=0.2)
+    helper.press_key("g", delay=0.45)
     if helper.dry_run:
         return True
-    if _is_in_home_hub(helper.grab()):
+    if _is_in_home_hub(helper.wait_stable(timeout_sec=1.6)):
         return True
 
     logger.info("[家园中枢] 通过 ESC 菜单进入家园中枢")
-    helper.press_key("esc", delay=0.7)
-    helper.click_norm(NORM_MENU_HOME_BTN, helper.grab(), delay=1.1)
-    return _is_in_home_hub(helper.grab())
+    helper.press_key("esc", delay=0.4)
+    helper.click_norm(NORM_MENU_HOME_BTN, helper.wait_stable(timeout_sec=1.2), delay=0.45)
+    return _is_in_home_hub(helper.wait_stable(timeout_sec=1.6))
 
 
 class HomeDailyAction(CustomAction):

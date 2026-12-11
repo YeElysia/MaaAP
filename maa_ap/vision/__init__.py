@@ -5,10 +5,12 @@ from .fast import (
     hamming_distance,
     hsv_ratio,
     is_gold_button,
+    is_loading_screen,
     load_ui_template,
     match_template,
     norm_to_rect,
     perceptual_hash,
+    wait_ui_stable,
 )
 from .ocr import fmt_duration, get_ocr_engine, ocr_roi_texts, parse_chinese_duration, parse_slot_progress
 
@@ -19,6 +21,7 @@ __all__ = [
     "hamming_distance",
     "hsv_ratio",
     "is_gold_button",
+    "is_loading_screen",
     "load_ui_template",
     "match_template",
     "norm_to_rect",
@@ -26,4 +29,5 @@ __all__ = [
     "parse_chinese_duration",
     "parse_slot_progress",
     "perceptual_hash",
+    "wait_ui_stable",
 ]

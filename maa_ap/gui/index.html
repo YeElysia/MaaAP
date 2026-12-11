@@ -116,6 +116,7 @@
   }
   .status-running { background: rgba(78, 161, 255, 0.2); color: var(--accent); }
   .status-done { background: rgba(52, 211, 153, 0.18); color: var(--ok); }
+  .status-skipped_today { background: rgba(52, 211, 153, 0.12); color: var(--ok); }
   .status-failed { background: rgba(248, 113, 113, 0.2); color: var(--err); }
   .status-stopped { background: rgba(251, 191, 36, 0.18); color: var(--warn); }
   .right-col { display: grid; grid-template-rows: auto 1fr; gap: 14px; overflow: hidden; }
@@ -187,6 +188,7 @@
   <div class="toolbar">
     <button id="btnSave" onclick="saveConfig()">保存配置</button>
     <button id="btnReset" onclick="resetConfig()">恢复默认顺序</button>
+    <button id="btnResetDaily" onclick="resetDailyState()">重置今日记录</button>
     <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 按顺序开始执行</button>
     <button id="btnStop" class="btn-danger" onclick="stopQueue()" disabled>■ 停止</button>
   </div>
@@ -220,6 +222,9 @@
           </label>
           <label>窗口关键字：
             <input type="text" id="gKeyword" style="width:130px" onchange="syncGlobal()" />
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="gSkipToday" onchange="syncGlobal()" /> 跳过今日已完成
           </label>
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
             <input type="checkbox" id="gDryRun" onchange="syncGlobal()" /> 试运行 (Dry-Run)
@@ -276,13 +281,16 @@ const PARAM_LABELS = {
   start_recipe: "起始配方名称",
   stop_when_empty: "材料耗尽后退出",
   keep_awake: "防熄屏保活",
-  open_from_hub: "从家园中枢远程打开磨坊"
+  open_from_hub: "从家园中枢远程打开磨坊",
+  seeds: "目标种子清单（逗号分隔）",
+  reset_spawn: "进家园前按 H 复位出生点"
 };
 
 const STATUS_TEXT = {
   pending: "待执行",
   running: "运行中",
   done: "已完成",
+  skipped_today: "今日已完成",
   failed: "失败",
   stopped: "已停止",
   disabled: "未启用"
@@ -292,6 +300,7 @@ let cfg = null;
 let selectedId = null;
 let dragIndex = null;
 let taskStatuses = {};
+let dailyCompleted = {};
 let isRunning = false;
 
 function toast(msg) {
@@ -325,6 +334,7 @@ async function loadInitial() {
 function renderAll() {
   document.getElementById("gController").value = cfg.controller || "auto";
   document.getElementById("gKeyword").value = cfg.window_keyword || "azurpromilia";
+  document.getElementById("gSkipToday").checked = cfg.skip_completed_today !== false;
   document.getElementById("gDryRun").checked = !!cfg.dry_run;
   document.getElementById("gDebug").checked = !!cfg.debug;
   renderTasks();
@@ -358,7 +368,10 @@ function renderTasks() {
       renderParams();
     };
 
-    const st = taskStatuses[task.id] || (task.enabled ? "pending" : "disabled");
+    let st = taskStatuses[task.id] || (task.enabled ? "pending" : "disabled");
+    if (st === "pending" && cfg.skip_completed_today !== false && dailyCompleted[task.id]) {
+      st = "skipped_today";
+    }
     div.innerHTML = `
       <span class="drag-handle" title="拖拽排序">⋮⋮</span>
       <input type="checkbox" ${task.enabled ? "checked" : ""} ${isRunning ? "disabled" : ""} />
@@ -436,6 +449,7 @@ function renderParams() {
 function syncGlobal() {
   cfg.controller = document.getElementById("gController").value;
   cfg.window_keyword = document.getElementById("gKeyword").value;
+  cfg.skip_completed_today = document.getElementById("gSkipToday").checked;
   cfg.dry_run = document.getElementById("gDryRun").checked;
   cfg.debug = document.getElementById("gDebug").checked;
 }
@@ -474,6 +488,15 @@ async function stopQueue() {
   } catch (e) { toast("停止失败: " + e.message); }
 }
 
+async function resetDailyState() {
+  try {
+    await api("/api/daily-state/reset", "POST", {});
+    dailyCompleted = {};
+    renderTasks();
+    toast("已清空今日完成记录");
+  } catch (e) { toast("重置今日记录失败: " + e.message); }
+}
+
 async function clearLogs() {
   await api("/api/logs/clear", "POST", {});
   document.getElementById("logBox").textContent = "";
@@ -485,10 +508,12 @@ async function pollStatus() {
     const changedRun = (isRunning !== st.running);
     isRunning = !!st.running;
     taskStatuses = st.task_statuses || {};
+    dailyCompleted = (st.daily_state && st.daily_state.completed) || {};
 
     document.getElementById("btnStart").disabled = isRunning;
     document.getElementById("btnSave").disabled = isRunning;
     document.getElementById("btnReset").disabled = isRunning;
+    document.getElementById("btnResetDaily").disabled = isRunning;
     document.getElementById("btnStop").disabled = !isRunning;
 
     const badge = document.getElementById("runStateBadge");

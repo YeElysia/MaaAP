@@ -19,6 +19,7 @@ from maa_ap.tasks import (
     LogMarkerAction,
     MillAutoAction,
     ReturnHomeAction,
+    SeedShopAction,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class MaaAPApp:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         Tasker.set_log_dir(self.log_dir)
         Tasker.set_save_draw(self.debug)
+        Tasker.set_save_on_error(True)
         Tasker.set_stdout_level(LoggingLevelEnum.Info if self.debug else LoggingLevelEnum.Warn)
 
         # 使用控制器原始分辨率（2560x1440 基准坐标系），避免 MaaFramework 默认缩放到 720p 导致坐标偏移
@@ -88,6 +90,7 @@ class MaaAPApp:
         self.resource.register_custom_action("HomeDaily", HomeDailyAction())
         self.resource.register_custom_action("CommissionDaily", CommissionDailyAction())
         self.resource.register_custom_action("ClearAllCommissions", ClearAllCommissionsAction())
+        self.resource.register_custom_action("SeedShop", SeedShopAction())
 
     def run_task(self, entry: str, pipeline_override: dict[str, Any] | None = None) -> bool:
         if not self._initialized:

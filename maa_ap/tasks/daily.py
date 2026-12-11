@@ -17,7 +17,13 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from maa_ap.controllers.hyprland_uinput import KEY_NAME_TO_EVDEV
-from maa_ap.vision.fast import find_red_badges, is_gold_button, match_template, norm_to_rect
+from maa_ap.vision.fast import (
+    find_red_badges,
+    is_gold_button,
+    match_template,
+    norm_to_rect,
+    wait_ui_stable,
+)
 from maa_ap.vision.ocr import get_ocr_engine
 
 logger = logging.getLogger(__name__)
@@ -109,6 +115,21 @@ class _DailyHelper:
         if img is None:
             raise RuntimeError("Controller 截屏返回空图像")
         return img
+
+    def wait_stable(
+        self,
+        norm_box: tuple[float, float, float, float] = (0.05, 0.05, 0.95, 0.95),
+        timeout_sec: float = 2.0,
+    ) -> np.ndarray:
+        """等待界面过渡/加载动画稳定后返回最新截图（dry_run 下直接抓一帧）。"""
+        if self.dry_run:
+            return self.grab()
+        return wait_ui_stable(
+            self.grab,
+            norm_box=norm_box,
+            timeout_sec=timeout_sec,
+            stopping_fn=self.stopping,
+        )
 
     def click(self, x: int, y: int, delay: float = 0.35) -> None:
         if self.dry_run:

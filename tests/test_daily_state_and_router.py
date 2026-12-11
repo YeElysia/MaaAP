@@ -1,0 +1,178 @@
+"""测试每日完成状态持久化、加载/稳帧检测、PageGraph BFS 路由与 SeedShop 冒烟。"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import threading
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+from maa_ap.app import MaaAPApp
+from maa_ap.controllers.mock_controller import MockController
+from maa_ap.daily_state import DailyStateStore, game_day_key
+from maa_ap.gui.server import create_gui_server
+from maa_ap.navigator import PageGraph
+from maa_ap.queue import QueueRunner
+from maa_ap.vision.fast import is_loading_screen, wait_ui_stable
+
+
+def test_game_day_key_04am_boundary() -> None:
+    before_reset = dt.datetime(2026, 12, 11, 3, 59, 59)
+    after_reset = dt.datetime(2026, 12, 11, 4, 0, 1)
+    assert game_day_key(before_reset, reset_hour=4) == "2026-12-10"
+    assert game_day_key(after_reset, reset_hour=4) == "2026-12-11"
+
+
+def test_daily_state_store_mark_rollover_and_reset(tmp_path: Path) -> None:
+    store = DailyStateStore(tmp_path / "daily_state.json", reset_hour=4)
+    t_before = dt.datetime(2026, 12, 11, 3, 50, 0)
+    t_after = dt.datetime(2026, 12, 11, 4, 5, 0)
+
+    store.mark_completed("DailyClaim", now=t_before)
+    store.mark_completed("MillAuto", now=t_before)  # 非每日一次性任务，不应被记录
+
+    assert store.is_completed_today("DailyClaim", now=t_before) is True
+    assert store.is_completed_today("MillAuto", now=t_before) is False
+
+    # 跨过凌晨 04:00 后自动视为新的一天
+    assert store.is_completed_today("DailyClaim", now=t_after) is False
+
+    # 手动重置
+    store.mark_completed("HomeDaily", now=t_after)
+    assert store.is_completed_today("HomeDaily", now=t_after) is True
+    store.reset_today(now=t_after)
+    assert store.is_completed_today("HomeDaily", now=t_after) is False
+
+
+def test_loading_screen_and_wait_ui_stable() -> None:
+    black = np.zeros((180, 320, 3), dtype=np.uint8)
+    white = np.full((180, 320, 3), 252, dtype=np.uint8)
+    rich = np.zeros((180, 320, 3), dtype=np.uint8)
+    rich[:, :160] = (40, 120, 200)
+    rich[:, 160:] = (200, 80, 40)
+
+    assert is_loading_screen(black) is True
+    assert is_loading_screen(white) is True
+    assert is_loading_screen(rich) is False
+
+    # 前两帧在加载/变化，随后连续两帧稳定
+    frames = [black, white, rich, rich, rich]
+    idx = {"i": 0}
+
+    def grab() -> np.ndarray:
+        i = min(idx["i"], len(frames) - 1)
+        idx["i"] += 1
+        return frames[i]
+
+    stable = wait_ui_stable(grab, timeout_sec=2.0, interval_sec=0.01)
+    assert np.array_equal(stable, rich)
+
+
+def test_page_graph_bfs_and_navigate() -> None:
+    graph = PageGraph()
+    state = {"page": "title"}
+
+    graph.add_page("title", lambda _img: state["page"] == "title")
+    graph.add_page("main", lambda _img: state["page"] == "main")
+    graph.add_page("home_hub", lambda _img: state["page"] == "home_hub")
+    graph.add_page("shop", lambda _img: state["page"] == "shop")
+
+    graph.link("title", "main", lambda _h: state.__setitem__("page", "main"))
+    graph.link(
+        "main",
+        "home_hub",
+        lambda _h: state.__setitem__("page", "home_hub"),
+        back_action=lambda _h: state.__setitem__("page", "main"),
+    )
+    graph.link(
+        "main",
+        "shop",
+        lambda _h: state.__setitem__("page", "shop"),
+        back_action=lambda _h: state.__setitem__("page", "main"),
+    )
+
+    assert graph.shortest_path("title", "home_hub") == ["title", "main", "home_hub"]
+    assert graph.shortest_path("shop", "home_hub") == ["shop", "main", "home_hub"]
+
+    class _FakeHelper:
+        dry_run = False
+
+        def stopping(self) -> bool:
+            return False
+
+        def grab(self) -> np.ndarray:
+            frame = np.zeros((180, 320, 3), dtype=np.uint8)
+            frame[:, :160] = 60
+            frame[:, 160:] = 180
+            return frame
+
+        def press_key(self, _k: str, delay: float = 0.0) -> None:
+            state["page"] = "main"
+
+    assert graph.navigate_to(_FakeHelper(), "home_hub", max_steps=5) is True
+    assert state["page"] == "home_hub"
+
+
+def test_seed_shop_dry_run_smoke(tmp_path: Path) -> None:
+    ctrl = MockController(width=2560, height=1440)
+    app = MaaAPApp(controller=ctrl, log_dir=tmp_path / "debug")
+    try:
+        ok = app.run_task(
+            "SeedShop",
+            pipeline_override={
+                "SeedShop": {
+                    "custom_action_param": {
+                        "seeds": ["新月薯种子", "红茄种子"],
+                        "dry_run": True,
+                    }
+                }
+            },
+        )
+        assert ok is True
+    finally:
+        app.close()
+
+
+def test_queue_runner_skips_completed_today_and_gui_reset(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "user_config.json"
+    state_path = tmp_path / "daily_state.json"
+    runner = QueueRunner(config_path=cfg_path, daily_state_path=state_path)
+
+    # 预先把 DailyClaim 标记为今日已完成
+    runner._daily_state.mark_completed("DailyClaim")
+
+    cfg = runner.get_config()
+    cfg.controller = "mock"
+    cfg.dry_run = False
+    cfg.skip_completed_today = True
+    for t in cfg.tasks:
+        t.enabled = t.id == "DailyClaim"
+    runner.update_config(cfg.to_dict())
+
+    runner.start(blocking=True)
+    status = runner.get_status()
+    assert status["task_statuses"]["DailyClaim"] == "skipped_today"
+    assert "DailyClaim" in status["daily_state"]["completed"]
+
+    # 通过 GUI HTTP API 重置今日记录
+    server = create_gui_server(runner=runner, port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/daily-state/reset",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        assert payload["ok"] is True
+        assert payload["daily_state"]["completed"] == {}
+    finally:
+        server.shutdown()
+        server.server_close()

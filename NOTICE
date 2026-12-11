@@ -12,9 +12,10 @@ This project builds upon or references the following open-source projects:
 
 2. ok-ap (https://github.com/longer-sausage/ok-ap)
    License: AGPL-3.0
-   Usage: Reference for Azur Promilia UI navigation topology (ESC/F2/F4/F5/F6 hotkeys),
-   normalized screen ROI ratios, and daily claim workflow ordering (mail -> shop -> active -> battle pass)
-   in maa_ap/tasks/daily.py.
+   Usage: Reference for Azur Promilia UI navigation topology (ESC/F2/F4/F5/F6/H hotkeys),
+   normalized screen ROI ratios, Page graph routing concept (maa_ap/navigator.py),
+   daily claim workflow ordering (maa_ap/tasks/daily.py), and homestead seed shop
+   walk-and-purchase flow (maa_ap/tasks/seed_shop.py).
 
 3. RapidOCR (https://github.com/RapidAI/RapidOCR)
    License: Apache-2.0

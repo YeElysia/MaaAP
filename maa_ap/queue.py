@@ -14,6 +14,7 @@ from typing import Any
 
 from maa_ap.app import MaaAPApp
 from maa_ap.controllers import create_controller
+from maa_ap.daily_state import DailyStateStore
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class QueueConfig:
     adb_address: str = ""
     dry_run: bool = False
     debug: bool = False
+    skip_completed_today: bool = True
     tasks: list[TaskQueueItem] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -43,6 +45,7 @@ class QueueConfig:
             "adb_address": self.adb_address,
             "dry_run": self.dry_run,
             "debug": self.debug,
+            "skip_completed_today": self.skip_completed_today,
             "tasks": [asdict(t) for t in self.tasks],
         }
 
@@ -81,6 +84,7 @@ class QueueConfig:
             adb_address=str(data.get("adb_address", "")),
             dry_run=bool(data.get("dry_run", False)),
             debug=bool(data.get("debug", False)),
+            skip_completed_today=bool(data.get("skip_completed_today", True)),
             tasks=tasks,
         )
 
@@ -125,6 +129,16 @@ def default_queue_tasks() -> list[TaskQueueItem]:
                 "feed_deficit_threshold": 100,
                 "max_hatch_claims": 4,
                 "max_hatch_stations": 3,
+            },
+        ),
+        TaskQueueItem(
+            id="SeedShop",
+            name="进家园购买每日限购种子",
+            description="唯一需要进家园的任务：按 H 复位出生点 → 走至栗栗花小铺批量买种子",
+            enabled=False,
+            params={
+                "seeds": ["新月薯种子", "红茄种子", "派派种子"],
+                "reset_spawn": True,
             },
         ),
         TaskQueueItem(
@@ -210,9 +224,17 @@ class _MemoryLogHandler(logging.Handler):
 class QueueRunner:
     """管理队列的顺序执行、单次生命周期、实时状态与日志缓存。"""
 
-    def __init__(self, config_path: Path | None = None, resource_dir: Path | None = None):
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        resource_dir: Path | None = None,
+        daily_state_path: Path | None = None,
+    ):
         self.config_path = config_path or default_config_path()
         self.resource_dir = resource_dir
+        self._daily_state = DailyStateStore(
+            daily_state_path or (self.config_path.parent / "daily_state.json")
+        )
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._config = load_queue_config(self.config_path)
@@ -258,10 +280,15 @@ class QueueRunner:
                 "task_statuses": dict(self._task_statuses),
                 "started_at": self._started_at,
                 "finished_at": self._finished_at,
+                "daily_state": self._daily_state.get_snapshot(),
             }
         with self._log_lock:
             status["logs"] = list(self._logs)
         return status
+
+    def reset_daily_state(self) -> dict[str, Any]:
+        with self._lock:
+            return self._daily_state.reset_today()
 
     def clear_logs(self) -> None:
         with self._log_lock:
@@ -337,6 +364,14 @@ class QueueRunner:
                     if self._stop_requested:
                         self._task_statuses[item.id] = "stopped"
                         continue
+                    if (
+                        cfg.skip_completed_today
+                        and not cfg.dry_run
+                        and self._daily_state.is_completed_today(item.id)
+                    ):
+                        self._task_statuses[item.id] = "skipped_today"
+                        logger.info("=== [队列] 今日已完成，跳过: %s (%s) ===", item.name, item.id)
+                        continue
                     self._current_task_id = item.id
                     self._task_statuses[item.id] = "running"
 
@@ -361,6 +396,8 @@ class QueueRunner:
                     if self._stop_requested and status != "done":
                         status = "stopped"
                     self._task_statuses[item.id] = status
+                    if status == "done" and not cfg.dry_run:
+                        self._daily_state.mark_completed(item.id)
                 logger.info("=== [队列] 任务结束: %s -> %s ===", item.name, status)
         except Exception as exc:
             logger.exception("任务队列初始化或运行失败: %s", exc)

@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--task",
         default="MillAuto",
-        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / CommissionDaily / ClearAllCommissions / ReturnHomeMenu）",
+        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / SeedShop / CommissionDaily / ClearAllCommissions / ReturnHomeMenu）",
     )
     parser.add_argument(
         "--controller",
@@ -63,9 +63,15 @@ def build_parser() -> argparse.ArgumentParser:
     mill.add_argument("--stop-when-empty", action="store_true", help="全部材料耗尽后直接退出")
     mill.add_argument("--no-keep-awake", action="store_true", help="关闭防熄屏保护")
 
-    home = parser.add_argument_group("家园任务参数（--task HomeDaily / DailyRoutine 时生效）")
+    home = parser.add_argument_group("家园任务参数（--task HomeDaily / DailyRoutine / SeedShop 时生效）")
     home.add_argument("--no-feed-restaurant", action="store_true", help="家园日常中跳过餐桌自动一键添加")
     home.add_argument("--no-refill-seeds", action="store_true", help="家园日常中跳过种子仓库一键添加")
+    home.add_argument(
+        "--seeds",
+        type=str,
+        default="新月薯种子,红茄种子,派派种子",
+        help="进家园购买的每日限购种子清单（逗号分隔，仅 --task SeedShop 时生效）",
+    )
 
     comm = parser.add_argument_group("委托任务参数（--task CommissionDaily 时生效）")
     comm.add_argument(
@@ -115,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, _stop_queue)
         runner.start(blocking=True)
         statuses = runner.get_status()["task_statuses"]
-        return 0 if all(st in ("done", "disabled") for st in statuses.values()) else 1
+        return 0 if all(st in ("done", "disabled", "skipped_today") for st in statuses.values()) else 1
 
     controller = create_controller(
         kind=args.controller,
@@ -157,6 +163,13 @@ def main(argv: list[str] | None = None) -> int:
             "custom_action_param": {
                 "feed_restaurant": not args.no_feed_restaurant,
                 "refill_seeds": not args.no_refill_seeds,
+                "dry_run": args.dry_run,
+            }
+        }
+    elif args.task == "SeedShop":
+        override["SeedShop"] = {
+            "custom_action_param": {
+                "seeds": [s.strip() for s in args.seeds.split(",") if s.strip()],
                 "dry_run": args.dry_run,
             }
         }

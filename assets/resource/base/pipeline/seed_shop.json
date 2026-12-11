@@ -1,0 +1,12 @@
+{
+  "SeedShop": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "SeedShop",
+    "custom_action_param": {
+      "seeds": ["新月薯种子", "红茄种子", "派派种子"],
+      "reset_spawn": true,
+      "dry_run": false
+    }
+  }
+}
