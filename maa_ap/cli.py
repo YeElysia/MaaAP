@@ -14,6 +14,8 @@ from maa_ap.app import MaaAPApp
 from maa_ap.controllers import create_controller
 from maa_ap.gui import run_gui_server
 from maa_ap.queue import QueueRunner
+from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY
+from maa_ap.tasks.seed_shop import DEFAULT_BUY_SEEDS
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -65,12 +67,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     home = parser.add_argument_group("家园任务参数（--task HomeDaily / DailyRoutine / SeedShop 时生效）")
     home.add_argument("--no-feed-restaurant", action="store_true", help="家园日常中跳过餐桌自动一键添加")
-    home.add_argument("--no-refill-seeds", action="store_true", help="家园日常中跳过种子仓库一键添加")
+    home.add_argument("--no-refill-seeds", action="store_true", help="家园日常中跳过种子仓库自动添种")
+    home.add_argument(
+        "--seed-priority",
+        type=str,
+        default=",".join(DEFAULT_SEED_PRIORITY),
+        help="种子仓库按优先级投放顺序（逗号分隔，默认按金料理优先级：红茄→派派→新月薯→金麦→狼椒→玉米→包菜）",
+    )
+    home.add_argument(
+        "--max-seed-slots",
+        type=int,
+        default=8,
+        help="种子仓库最多占用的安全格数上限（默认 8，避免 12 格塞满触发离线不种田 Bug）",
+    )
     home.add_argument(
         "--seeds",
         type=str,
-        default="新月薯种子,红茄种子,派派种子",
-        help="进家园购买的每日限购种子清单（逗号分隔，仅 --task SeedShop 时生效）",
+        default=",".join(DEFAULT_BUY_SEEDS),
+        help="进家园购买的每日限购种子清单（逗号分隔，默认除月麻外全部 11 种买光，仅 --task SeedShop 时生效）",
     )
 
     comm = parser.add_argument_group("委托任务参数（--task CommissionDaily 时生效）")
@@ -163,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             "custom_action_param": {
                 "feed_restaurant": not args.no_feed_restaurant,
                 "refill_seeds": not args.no_refill_seeds,
+                "seed_priority": [s.strip() for s in args.seed_priority.split(",") if s.strip()],
+                "max_seed_slots": args.max_seed_slots,
                 "dry_run": args.dry_run,
             }
         }

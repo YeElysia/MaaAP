@@ -37,6 +37,9 @@ ALL_SEEDS: tuple[str, ...] = (
     "云棉种子",
 )
 
+# 坐看云起i 家园攻略推荐：每日除「月麻种子」外全部买光（红萝/西瓜/南瓜虽不种但也存仓）
+DEFAULT_BUY_SEEDS: tuple[str, ...] = tuple(s for s in ALL_SEEDS if s != "月麻种子")
+
 # 16:9 归一化区域（参考 ok-ap seed_shop_task.py）
 NORM_HOME_PROMPT_BOX = (0.27, 0.40, 0.73, 0.58)
 NORM_HOME_CONFIRM_BOX = (0.55, 0.56, 0.72, 0.68)
@@ -44,11 +47,12 @@ NORM_SHOP_BATCH_TOGGLE = (0.31, 0.90, 0.38, 0.96)
 NORM_SHOP_BUY_BTN = (0.78, 0.88, 0.94, 0.96)
 NORM_SHOP_MAX_BTN = (0.86, 0.76, 0.94, 0.84)
 NORM_SHOP_GRID_BOX = (0.04, 0.22, 0.50, 0.88)
+NORM_SHOP_SCROLL_CENTER = (0.27, 0.55)
 
 
 @dataclass
 class SeedShopConfig:
-    seeds: tuple[str, ...] = ("新月薯种子", "红茄种子", "派派种子")
+    seeds: tuple[str, ...] = DEFAULT_BUY_SEEDS
     reset_spawn: bool = True
     dry_run: bool = False
 
@@ -57,7 +61,7 @@ class SeedShopConfig:
         if not raw:
             return cls()
         data = json.loads(raw)
-        seeds = data.get("seeds", ["新月薯种子", "红茄种子", "派派种子"])
+        seeds = data.get("seeds", list(DEFAULT_BUY_SEEDS))
         if isinstance(seeds, str):
             seeds = [s.strip() for s in seeds.split(",") if s.strip()]
         return cls(
@@ -173,20 +177,36 @@ class SeedShopAction(CustomAction):
             helper.click(*batch_btn[1], delay=0.5)
 
         selected_cnt = 0
-        for seed_name in seeds:
-            if helper.stopping():
+        pending = list(seeds)
+        for scroll_pass in range(2):
+            if not pending or helper.stopping():
                 break
-            cur = helper.grab()
-            hit = ocr_find_text(cur, (seed_name, seed_name.replace("种子", "")), NORM_SHOP_GRID_BOX, exclude=("售罄",))
-            if not hit:
-                logger.info("[买种子] 未找到可购买的「%s」（可能已售罄或需翻页）", seed_name)
-                continue
-            logger.info("[买种子] 选中 %s", hit[0])
-            helper.click(*hit[1], delay=0.4)
-            max_hit = ocr_find_text(helper.grab(), ("MAX", "最大"), NORM_SHOP_MAX_BTN, exclude=())
-            if max_hit:
-                helper.click(*max_hit[1], delay=0.35)
-            selected_cnt += 1
+            still_missing: list[str] = []
+            for seed_name in pending:
+                if helper.stopping():
+                    break
+                cur = helper.grab()
+                hit = ocr_find_text(cur, (seed_name, seed_name.replace("种子", "")), NORM_SHOP_GRID_BOX, exclude=("售罄",))
+                if not hit:
+                    still_missing.append(seed_name)
+                    continue
+                logger.info("[买种子] 选中 %s", hit[0])
+                helper.click(*hit[1], delay=0.4)
+                max_hit = ocr_find_text(helper.grab(), ("MAX", "最大"), NORM_SHOP_MAX_BTN, exclude=())
+                if max_hit:
+                    helper.click(*max_hit[1], delay=0.35)
+                selected_cnt += 1
+
+            pending = still_missing
+            if pending and scroll_pass == 0 and not helper.stopping():
+                cur = helper.grab()
+                h, w = cur.shape[:2]
+                cx, cy = int(NORM_SHOP_SCROLL_CENTER[0] * w), int(NORM_SHOP_SCROLL_CENTER[1] * h)
+                helper.controller.post_swipe(cx, cy + 160, cx, cy - 220, 350).wait()
+                time.sleep(0.5)
+
+        if pending:
+            logger.info("[买种子] 以下种子未在货架找到或已售罄: %s", pending)
 
         if selected_cnt > 0:
             cur = helper.grab()

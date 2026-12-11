@@ -53,7 +53,29 @@ NORM_FARM_EMPTY_HINT = (0.35, 0.88, 0.65, 0.94)
 NORM_FARM_CHEST_BTN = (0.695, 0.855, 0.755, 0.955)
 NORM_FARM_SEED_MANAGE_BTN = (0.795, 0.845, 0.855, 0.955)
 NORM_SEED_WAREHOUSE_GRID = (0.24, 0.35, 0.76, 0.65)
+NORM_SEED_WAREHOUSE_CAPACITY = (0.04, 0.08, 0.45, 0.24)
+NORM_SEED_BAG_LIST = (0.04, 0.16, 0.94, 0.84)
+NORM_SEED_PUT_CONFIRM_BTN = (0.58, 0.72, 0.94, 0.96)
 NORM_SEED_AUTO_ADD_BTN = (0.850, 0.845, 0.918, 0.948)
+
+# 坐看云起i 家园攻略推荐种植优先级（以 40 级金料理「汉堡/炖菜」为核心，前期可把金麦移至首位）
+# 不自动放：红萝/西瓜/南瓜（不如 2★ 包菜）、月麻（无经验不买不种）、云棉（缺卡时单独放）
+DEFAULT_SEED_PRIORITY: tuple[str, ...] = (
+    "红茄种子",
+    "派派种子",
+    "新月薯种子",
+    "金麦种子",
+    "狼椒种子",
+    "丰盈玉米种子",
+    "糖心包菜种子",
+)
+EXCLUDED_AUTO_SEEDS: tuple[str, ...] = (
+    "月麻种子",
+    "云棉种子",
+    "脆心红萝种子",
+    "水灵瓜种子",
+    "金沙南瓜种子",
+)
 
 # 建筑管理 & 孵化柱区域
 NORM_BUILDING_GRID = (0.05, 0.14, 0.82, 0.88)
@@ -79,6 +101,9 @@ class HomeDailyConfig:
     submit_orders: bool = True
     claim_farm: bool = True
     refill_seeds: bool = True
+    seed_priority: tuple[str, ...] = DEFAULT_SEED_PRIORITY
+    max_seed_slots: int = 8
+    fallback_seed_auto_add: bool = False
     claim_hatch: bool = True
     auto_place_eggs: bool = True
     feed_restaurant: bool = True
@@ -92,12 +117,18 @@ class HomeDailyConfig:
         if not raw:
             return cls()
         data = json.loads(raw)
+        raw_priority = data.get("seed_priority", list(DEFAULT_SEED_PRIORITY))
+        if isinstance(raw_priority, str):
+            raw_priority = [s.strip() for s in raw_priority.split(",") if s.strip()]
         return cls(
             claim_buildings=bool(data.get("claim_buildings", True)),
             claim_ranch=bool(data.get("claim_ranch", True)),
             submit_orders=bool(data.get("submit_orders", True)),
             claim_farm=bool(data.get("claim_farm", True)),
             refill_seeds=bool(data.get("refill_seeds", True)),
+            seed_priority=tuple(str(s) for s in raw_priority if s),
+            max_seed_slots=max(1, min(12, int(data.get("max_seed_slots", 8)))),
+            fallback_seed_auto_add=bool(data.get("fallback_seed_auto_add", False)),
             claim_hatch=bool(data.get("claim_hatch", True)),
             auto_place_eggs=bool(data.get("auto_place_eggs", True)),
             feed_restaurant=bool(data.get("feed_restaurant", True)),
@@ -164,7 +195,13 @@ class HomeDailyAction(CustomAction):
         if cfg.submit_orders and not helper.stopping():
             self._submit_orders(helper)
         if cfg.claim_farm and not helper.stopping():
-            self._claim_farm(helper, refill_seeds=cfg.refill_seeds)
+            self._claim_farm(
+                helper,
+                refill_seeds=cfg.refill_seeds,
+                seed_priority=cfg.seed_priority,
+                max_seed_slots=cfg.max_seed_slots,
+                fallback_seed_auto_add=cfg.fallback_seed_auto_add,
+            )
         if cfg.claim_hatch and not helper.stopping():
             self._process_hatch_stations(
                 helper,
@@ -240,12 +277,19 @@ class HomeDailyAction(CustomAction):
         logger.info("[家园中枢:订单看板] 共提交 %d 笔订单，返回中枢", submitted)
         helper.press_key("esc", delay=0.6)
 
-    def _claim_farm(self, helper: _DailyHelper, refill_seeds: bool = True) -> None:
+    def _claim_farm(
+        self,
+        helper: _DailyHelper,
+        refill_seeds: bool = True,
+        seed_priority: tuple[str, ...] = DEFAULT_SEED_PRIORITY,
+        max_seed_slots: int = 8,
+        fallback_seed_auto_add: bool = False,
+    ) -> None:
         logger.info("[家园中枢:耕作小屋] 检查收获箱与种子仓库")
         if helper.dry_run:
             return
-        helper.click_norm(NORM_HUB_FARM_BTN, helper.grab(), delay=0.9)
-        img = helper.grab()
+        helper.click_norm(NORM_HUB_FARM_BTN, helper.grab(), delay=0.5)
+        img = helper.wait_stable(timeout_sec=1.5)
         empty = ocr_find_text(img, ("空空如也", "暂时还没有产物"), NORM_FARM_EMPTY_HINT, exclude=())
         if empty:
             logger.info("[家园中枢:耕作小屋] 收获箱为空")
@@ -255,18 +299,86 @@ class HomeDailyAction(CustomAction):
             helper.dismiss_claim_popup(helper.grab())
 
         if refill_seeds and not helper.stopping():
-            helper.click_norm(NORM_FARM_SEED_MANAGE_BTN, helper.grab(), delay=0.9)
-            seed_img = helper.grab()
-            add_tpl = match_template(seed_img, "seed_auto_add_btn", NORM_SEED_AUTO_ADD_BTN, threshold=0.78)
-            if add_tpl:
-                logger.info("[家园中枢:种子仓库] 模板命中一键添加按钮 (score=%.2f)，点击添种", add_tpl[0])
-                helper.click(*add_tpl[1], delay=0.6)
-            else:
-                logger.info("[家园中枢:种子仓库] 点击默认一键添加按钮")
-                helper.click_norm(NORM_SEED_AUTO_ADD_BTN, seed_img, delay=0.6)
-            helper.press_key("esc", delay=0.6)
+            self._refill_seed_warehouse(
+                helper,
+                seed_priority=seed_priority,
+                max_seed_slots=max_seed_slots,
+                fallback_auto_add=fallback_seed_auto_add,
+            )
 
         helper.press_key("esc", delay=0.6)
+
+    def _refill_seed_warehouse(
+        self,
+        helper: _DailyHelper,
+        seed_priority: tuple[str, ...],
+        max_seed_slots: int,
+        fallback_auto_add: bool,
+    ) -> None:
+        """按自定义优先级往种子仓库投放种子，并限制总格数不超过 max_seed_slots（默认 8 格防离线不种田 Bug）。"""
+        helper.click_norm(NORM_FARM_SEED_MANAGE_BTN, helper.grab(), delay=0.5)
+        seed_img = helper.wait_stable(timeout_sec=1.5)
+
+        if not seed_priority:
+            if fallback_auto_add:
+                self._click_seed_auto_add(helper, seed_img)
+            helper.press_key("esc", delay=0.6)
+            return
+
+        # 尝试识别仓库当前已占格数（如 4/12），确保总格数不超过 max_seed_slots
+        cap_texts = ocr_roi_texts(seed_img, norm_to_rect(seed_img, NORM_SEED_WAREHOUSE_CAPACITY))
+        used_slots = 0
+        for txt in cap_texts:
+            prog = parse_slot_progress(txt)
+            if prog and 1 <= prog[1] <= 24:
+                used_slots = prog[0]
+                logger.info("[家园中枢:种子仓库] 当前占用 %d/%d 格，安全上限 %d 格", prog[0], prog[1], max_seed_slots)
+                break
+
+        quota = max(0, max_seed_slots - used_slots)
+        if quota <= 0:
+            logger.info("[家园中枢:种子仓库] 已达安全格数上限(%d 格，防 12 格塞满不种田 Bug)，跳过添种", max_seed_slots)
+            helper.press_key("esc", delay=0.6)
+            return
+
+        added = 0
+        for seed_name in seed_priority:
+            if added >= quota or helper.stopping():
+                break
+            cur = helper.grab()
+            short = seed_name.replace("种子", "")
+            hit = ocr_find_text(cur, (seed_name, short), NORM_SEED_BAG_LIST, exclude=("已放入", "售罄"))
+            if not hit:
+                continue
+            logger.info("[家园中枢:种子仓库] 按优先级放入 [%s] (%d/%d)", hit[0], added + 1, quota)
+            helper.click(*hit[1], delay=0.45)
+            # 若弹出数量/确认按钮（MAX / 放入 / 添加 / 确认），顺手确认
+            confirm_img = helper.grab()
+            max_hit = ocr_find_text(confirm_img, ("MAX", "最大"), NORM_SEED_PUT_CONFIRM_BTN, exclude=())
+            if max_hit:
+                helper.click(*max_hit[1], delay=0.3)
+                confirm_img = helper.grab()
+            put_hit = ocr_find_text(confirm_img, ("放入", "添加", "确认", "确定"), NORM_SEED_PUT_CONFIRM_BTN, exclude=("一键添加",))
+            if put_hit:
+                helper.click(*put_hit[1], delay=0.45)
+            added += 1
+
+        if added == 0 and fallback_auto_add and not helper.stopping():
+            logger.info("[家园中枢:种子仓库] 优先级列表未命中可放种子，按配置回退到一键添加")
+            self._click_seed_auto_add(helper, helper.grab())
+        else:
+            logger.info("[家园中枢:种子仓库] 本次按优先级投放完成，共放入 %d 种（上限 %d 格）", added, max_seed_slots)
+
+        helper.press_key("esc", delay=0.6)
+
+    def _click_seed_auto_add(self, helper: _DailyHelper, seed_img) -> None:
+        add_tpl = match_template(seed_img, "seed_auto_add_btn", NORM_SEED_AUTO_ADD_BTN, threshold=0.78)
+        if add_tpl:
+            logger.info("[家园中枢:种子仓库] 模板命中一键添加按钮 (score=%.2f)，点击添种", add_tpl[0])
+            helper.click(*add_tpl[1], delay=0.6)
+        else:
+            logger.info("[家园中枢:种子仓库] 点击默认一键添加按钮")
+            helper.click_norm(NORM_SEED_AUTO_ADD_BTN, seed_img, delay=0.6)
 
     def _process_hatch_stations(
         self,

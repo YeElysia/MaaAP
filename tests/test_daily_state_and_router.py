@@ -16,7 +16,28 @@ from maa_ap.daily_state import DailyStateStore, game_day_key
 from maa_ap.gui.server import create_gui_server
 from maa_ap.navigator import PageGraph
 from maa_ap.queue import QueueRunner
+from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY, EXCLUDED_AUTO_SEEDS, HomeDailyConfig
+from maa_ap.tasks.seed_shop import ALL_SEEDS, DEFAULT_BUY_SEEDS, SeedShopConfig
 from maa_ap.vision.fast import is_loading_screen, wait_ui_stable
+
+
+def test_seed_strategy_defaults_follow_guide() -> None:
+    # 栗栗花小铺默认买光除月麻外的全部 11 种
+    assert "月麻种子" not in DEFAULT_BUY_SEEDS
+    assert len(DEFAULT_BUY_SEEDS) == len(ALL_SEEDS) - 1 == 11
+    assert SeedShopConfig.from_json("").seeds == DEFAULT_BUY_SEEDS
+
+    # 家园种子仓库默认按金料理优先级（红茄→派派→新月薯→金麦→狼椒→玉米→包菜），且排除无用/无经验种子
+    cfg = HomeDailyConfig.from_json("")
+    assert cfg.seed_priority == DEFAULT_SEED_PRIORITY
+    assert cfg.max_seed_slots == 8
+    assert cfg.fallback_seed_auto_add is False
+    assert set(cfg.seed_priority).isdisjoint(set(EXCLUDED_AUTO_SEEDS))
+
+    # 边界夹紧测试（1..12）与字符串逗号解析
+    cfg2 = HomeDailyConfig.from_json('{"seed_priority": "金麦种子,红茄种子", "max_seed_slots": 99}')
+    assert cfg2.seed_priority == ("金麦种子", "红茄种子")
+    assert cfg2.max_seed_slots == 12
 
 
 def test_game_day_key_04am_boundary() -> None:

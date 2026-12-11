@@ -15,6 +15,8 @@ from typing import Any
 from maa_ap.app import MaaAPApp
 from maa_ap.controllers import create_controller
 from maa_ap.daily_state import DailyStateStore
+from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY
+from maa_ap.tasks.seed_shop import DEFAULT_BUY_SEEDS
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +125,9 @@ def default_queue_tasks() -> list[TaskQueueItem]:
                 "submit_orders": True,
                 "claim_farm": True,
                 "refill_seeds": True,
+                "seed_priority": list(DEFAULT_SEED_PRIORITY),
+                "max_seed_slots": 8,
+                "fallback_seed_auto_add": False,
                 "claim_hatch": True,
                 "auto_place_eggs": True,
                 "feed_restaurant": True,
@@ -134,10 +139,10 @@ def default_queue_tasks() -> list[TaskQueueItem]:
         TaskQueueItem(
             id="SeedShop",
             name="进家园购买每日限购种子",
-            description="唯一需要进家园的任务：按 H 复位出生点 → 走至栗栗花小铺批量买种子",
+            description="唯一需要进家园的任务：按 H 复位出生点 → 走至栗栗花小铺买光除月麻外的全部种子",
             enabled=False,
             params={
-                "seeds": ["新月薯种子", "红茄种子", "派派种子"],
+                "seeds": list(DEFAULT_BUY_SEEDS),
                 "reset_spawn": True,
             },
         ),
