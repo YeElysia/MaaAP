@@ -1,0 +1,15 @@
+{
+  "HomeDaily": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "HomeDaily",
+    "custom_action_param": {
+      "claim_buildings": true,
+      "claim_hatch": true,
+      "feed_restaurant": false,
+      "feed_deficit_threshold": 100,
+      "max_hatch_claims": 4,
+      "dry_run": false
+    }
+  }
+}

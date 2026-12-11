@@ -1,0 +1,169 @@
+"""每日委托与体力本 CustomAction（纯视觉 OCR + 比例坐标）。
+
+界面导航、标签位置与关卡名称参考开源项目 longer-sausage/ok-ap (AGPL-3.0)。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+from maa.context import Context
+from maa.custom_action import CustomAction
+
+from maa_ap.tasks.daily import _DailyHelper, norm_to_rect, ocr_find_text
+from maa_ap.vision.ocr import ocr_roi_texts
+
+logger = logging.getLogger(__name__)
+
+# 委托界面归一化坐标
+NORM_COMMISSION_ENTRY = (0.6635, 0.6713, 0.7042, 0.7074)
+NORM_TAB_BOXES: dict[str, tuple[float, float, float, float]] = {
+    "daily_material": (0.3000, 0.9398, 0.3208, 0.9565),
+    "daily_boss": (0.4932, 0.9361, 0.5146, 0.9602),
+    "daily_equipment": (0.6885, 0.9389, 0.7089, 0.9593),
+}
+COMMISSION_COSTS: dict[str, int] = {
+    "daily_material": 30,
+    "daily_boss": 30,
+    "daily_equipment": 40,
+}
+
+NORM_BOARD_POWER_BOX = (0.84, 0.02, 0.94, 0.06)
+NORM_STAGE_LABEL_BOX = (0.082, 0.45, 0.65, 0.78)
+NORM_SOLO_BTN_BOX = (0.80, 0.68, 0.97, 0.86)
+NORM_START_BTN_BOX = (0.72, 0.84, 0.93, 0.91)
+NORM_CHEST_CLAIM_BOX = (0.65, 0.65, 0.82, 0.74)
+NORM_RETURN_BTN_BOX = (0.58, 0.84, 0.74, 0.91)
+NORM_RETRY_BTN_BOX = (0.74, 0.84, 0.92, 0.91)
+
+
+def parse_stamina(texts: list[str]) -> int | None:
+    """从体力栏文本中解析当前体力（如 '180/240' -> 180，或 '180' -> 180）。"""
+    for raw in texts:
+        m = re.search(r"(\d+)\s*/\s*\d+", raw)
+        if m:
+            return int(m.group(1))
+    for raw in texts:
+        m = re.search(r"\d+", raw)
+        if m:
+            return int(m.group(0))
+    return None
+
+
+@dataclass
+class CommissionConfig:
+    category: str = "daily_material"  # daily_material | daily_boss | daily_equipment
+    stage_name: str = "银光闪闪"
+    max_runs: int = 1
+    battle_timeout_sec: float = 180.0
+    min_stamina: int = 0  # 0 表示按类别默认体力消耗判断
+    dry_run: bool = False
+
+    @classmethod
+    def from_json(cls, raw: str) -> "CommissionConfig":
+        if not raw:
+            return cls()
+        data = json.loads(raw)
+        category = str(data.get("category", "daily_material"))
+        if category not in NORM_TAB_BOXES:
+            raise ValueError(f"无效委托类别: {category}（可选: {', '.join(NORM_TAB_BOXES)}）")
+        return cls(
+            category=category,
+            stage_name=str(data.get("stage_name", "银光闪闪")),
+            max_runs=max(1, int(data.get("max_runs", 1))),
+            battle_timeout_sec=float(data.get("battle_timeout_sec", 180.0)),
+            min_stamina=int(data.get("min_stamina", 0)),
+            dry_run=bool(data.get("dry_run", False)),
+        )
+
+
+class CommissionDailyAction(CustomAction):
+    """每日委托与体力本：F4 进入委托 → 检查体力 → 选中关卡单人挑战 → 结算领奖/退出。"""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        cfg = CommissionConfig.from_json(argv.custom_action_param)
+        helper = _DailyHelper(context, dry_run=cfg.dry_run)
+        cost = cfg.min_stamina or COMMISSION_COSTS[cfg.category]
+        logger.info("开始每日委托 | category=%s | stage=%s | max_runs=%d | dry_run=%s",
+                    cfg.category, cfg.stage_name, cfg.max_runs, cfg.dry_run)
+
+        helper.press_key("f4", delay=0.9)
+        img = helper.grab()
+        stamina = parse_stamina(ocr_roi_texts(img, norm_to_rect(img, NORM_BOARD_POWER_BOX)))
+        if stamina is not None:
+            logger.info("[委托] 当前体力: %d（单次需求 %d）", stamina, cost)
+            if stamina < cost:
+                logger.info("[委托] 体力不足，跳过本次委托")
+                helper.ensure_main_screen()
+                return CustomAction.RunResult(success=True)
+
+        if cfg.dry_run:
+            logger.info("[dry-run] 委托入口与体力识别完成，跳过进本")
+            helper.ensure_main_screen()
+            return CustomAction.RunResult(success=True)
+
+        # 进入日常委托子页并切换类别
+        helper.click_norm(NORM_COMMISSION_ENTRY, img, delay=0.8)
+        helper.click_norm(NORM_TAB_BOXES[cfg.category], helper.grab(), delay=0.6)
+
+        stage_hit = ocr_find_text(helper.grab(), (cfg.stage_name,), NORM_STAGE_LABEL_BOX, exclude=())
+        if not stage_hit:
+            logger.warning("[委托] 未在当前页找到关卡「%s」，返回主界面", cfg.stage_name)
+            helper.ensure_main_screen()
+            return CustomAction.RunResult(success=True)
+
+        logger.info("[委托] 选中关卡: %s", stage_hit[0])
+        helper.click(*stage_hit[1], delay=0.6)
+
+        solo_hit = ocr_find_text(helper.grab(), ("单人挑战", "单人"), NORM_SOLO_BTN_BOX, exclude=())
+        if not solo_hit:
+            logger.warning("[委托] 未找到「单人挑战」按钮，返回主界面")
+            helper.ensure_main_screen()
+            return CustomAction.RunResult(success=True)
+        helper.click(*solo_hit[1], delay=0.8)
+
+        start_hit = ocr_find_text(helper.grab(), ("开始挑战", "出战", "开始"), NORM_START_BTN_BOX, exclude=())
+        if start_hit:
+            helper.click(*start_hit[1], delay=1.0)
+
+        completed = 0
+        while completed < cfg.max_runs and not helper.stopping():
+            finished = self._wait_and_settle_battle(helper, timeout_sec=cfg.battle_timeout_sec)
+            if not finished:
+                logger.warning("[委托] 战斗等待超时，尝试退出")
+                break
+            completed += 1
+            logger.info("[委托] 已完成第 %d/%d 次", completed, cfg.max_runs)
+            if completed < cfg.max_runs:
+                retry = ocr_find_text(helper.grab(), ("再次挑战",), NORM_RETRY_BTN_BOX, exclude=())
+                if retry:
+                    helper.click(*retry[1], delay=1.0)
+                    continue
+            ret = ocr_find_text(helper.grab(), ("返回", "退出"), NORM_RETURN_BTN_BOX, exclude=())
+            if ret:
+                helper.click(*ret[1], delay=1.5)
+            break
+
+        helper.ensure_main_screen()
+        logger.info("每日委托流程结束（共完成 %d 次）", completed)
+        return CustomAction.RunResult(success=True)
+
+    def _wait_and_settle_battle(self, helper: _DailyHelper, timeout_sec: float) -> bool:
+        deadline = time.time() + max(10.0, timeout_sec)
+        while time.time() < deadline and not helper.stopping():
+            img = helper.grab()
+            claim = ocr_find_text(img, ("领取结算", "领取奖励", "领取"), NORM_CHEST_CLAIM_BOX)
+            if claim:
+                logger.info("[委托] 检测到结算奖励，点击 %s", claim[0])
+                helper.click(*claim[1], delay=0.8)
+                helper.dismiss_claim_popup(helper.grab())
+                return True
+            ret = ocr_find_text(img, ("返回", "再次挑战"), (0.55, 0.82, 0.94, 0.92), exclude=())
+            if ret:
+                return True
+            time.sleep(2.0)
+        return False

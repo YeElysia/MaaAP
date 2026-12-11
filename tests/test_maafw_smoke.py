@@ -3,7 +3,20 @@
 from pathlib import Path
 
 from maa_ap.app import MaaAPApp
-from maa_ap.controllers import MockController
+from maa_ap.controllers import MockController, create_controller
+from maa_ap.tasks.commission import parse_stamina
+
+
+def test_parse_stamina():
+    assert parse_stamina(["180/240"]) == 180
+    assert parse_stamina(["当前体力 95 / 240"]) == 95
+    assert parse_stamina(["120"]) == 120
+    assert parse_stamina(["无数字"]) is None
+
+
+def test_create_controller_mock():
+    ctrl = create_controller("mock")
+    assert isinstance(ctrl, MockController)
 
 
 def test_daily_routine_pipeline_smoke(tmp_path: Path):
@@ -15,10 +28,33 @@ def test_daily_routine_pipeline_smoke(tmp_path: Path):
             pipeline_override={
                 "ReturnHomeMenu": {"custom_action_param": {"max_steps": 1, "dry_run": True}},
                 "DailyClaim": {"custom_action_param": {"dry_run": True}},
+                "HomeDaily": {"custom_action_param": {"dry_run": True}},
             },
         )
         assert ok is True
         assert ("connect",) in controller.events
+        assert any(ev[0] == "screencap" for ev in controller.events)
+    finally:
+        app.close()
+
+
+def test_commission_daily_dry_run_smoke(tmp_path: Path):
+    controller = MockController()
+    app = MaaAPApp(controller=controller, log_dir=tmp_path / "debug")
+    try:
+        ok = app.run_task(
+            "CommissionDaily",
+            pipeline_override={
+                "CommissionDaily": {
+                    "custom_action_param": {
+                        "category": "daily_material",
+                        "stage_name": "银光闪闪",
+                        "dry_run": True,
+                    }
+                }
+            },
+        )
+        assert ok is True
         assert any(ev[0] == "screencap" for ev in controller.events)
     finally:
         app.close()

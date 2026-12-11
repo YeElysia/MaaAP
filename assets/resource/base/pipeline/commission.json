@@ -1,0 +1,15 @@
+{
+  "CommissionDaily": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "CommissionDaily",
+    "custom_action_param": {
+      "category": "daily_material",
+      "stage_name": "银光闪闪",
+      "max_runs": 1,
+      "battle_timeout_sec": 180.0,
+      "min_stamina": 0,
+      "dry_run": false
+    }
+  }
+}

@@ -11,7 +11,14 @@ from maa.define import LoggingLevelEnum
 from maa.resource import Resource
 from maa.tasker import Tasker
 
-from maa_ap.tasks import DailyClaimAction, LogMarkerAction, MillAutoAction, ReturnHomeAction
+from maa_ap.tasks import (
+    CommissionDailyAction,
+    DailyClaimAction,
+    HomeDailyAction,
+    LogMarkerAction,
+    MillAutoAction,
+    ReturnHomeAction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +84,8 @@ class MaaAPApp:
         self.resource.register_custom_action("LogMarker", LogMarkerAction())
         self.resource.register_custom_action("ReturnHome", ReturnHomeAction())
         self.resource.register_custom_action("DailyClaim", DailyClaimAction())
+        self.resource.register_custom_action("HomeDaily", HomeDailyAction())
+        self.resource.register_custom_action("CommissionDaily", CommissionDailyAction())
 
     def run_task(self, entry: str, pipeline_override: dict[str, Any] | None = None) -> bool:
         if not self._initialized:

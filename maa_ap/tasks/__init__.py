@@ -1,7 +1,16 @@
 """MaaAP 自定义动作与识别模块。"""
 
+from .commission import CommissionDailyAction
 from .common import LogMarkerAction
 from .daily import DailyClaimAction, ReturnHomeAction
+from .home import HomeDailyAction
 from .mill import MillAutoAction
 
-__all__ = ["DailyClaimAction", "LogMarkerAction", "MillAutoAction", "ReturnHomeAction"]
+__all__ = [
+    "CommissionDailyAction",
+    "DailyClaimAction",
+    "HomeDailyAction",
+    "LogMarkerAction",
+    "MillAutoAction",
+    "ReturnHomeAction",
+]

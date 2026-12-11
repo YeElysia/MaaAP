@@ -11,7 +11,7 @@ from typing import Any
 
 from maa_ap import __version__
 from maa_ap.app import MaaAPApp
-from maa_ap.controllers import HyprlandUInputController, MockController
+from maa_ap.controllers import create_controller
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -20,18 +20,6 @@ def _setup_logging(verbose: bool) -> None:
         format="[%(asctime)s] %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-
-
-def _build_controller(args: argparse.Namespace):
-    if args.controller == "hyprland":
-        return HyprlandUInputController(
-            window_keyword=args.window_keyword,
-            dry_run=args.dry_run,
-            restore_cursor=args.restore_cursor,
-        )
-    if args.controller == "mock":
-        return MockController()
-    raise ValueError(f"暂不支持的控制器类型: {args.controller}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,21 +31,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--task",
         default="MillAuto",
-        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / ReturnHomeMenu）",
+        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / CommissionDaily / ReturnHomeMenu）",
     )
     parser.add_argument(
         "--controller",
-        choices=("hyprland", "mock"),
-        default="hyprland",
-        help="控制器后端（默认 hyprland；mock 仅用于离线测试）",
+        choices=("auto", "hyprland", "win32", "adb", "mock"),
+        default="auto",
+        help="控制器后端（默认 auto：Linux 用 hyprland，Windows 用 win32；可选 adb / mock）",
     )
-    parser.add_argument("--window-keyword", default="azurpromilia", help="Hyprland 游戏窗口匹配关键字")
+    parser.add_argument("--window-keyword", default="azurpromilia", help="游戏窗口标题/类名匹配关键字")
+    parser.add_argument("--adb-address", default=None, help="ADB 设备地址（仅 --controller adb 时生效）")
     parser.add_argument("--resource-dir", type=Path, default=None, help="自定义 MaaFramework 资源目录")
     parser.add_argument("--dry-run", action="store_true", help="仅识别并打印计划，不发送真实键鼠输入")
-    parser.add_argument("--restore-cursor", action="store_true", help="每次点击后将光标移回原位")
+    parser.add_argument("--restore-cursor", action="store_true", help="每次点击后将光标移回原位（Hyprland）")
     parser.add_argument("--debug", action="store_true", help="开启 MaaFramework 调试日志与识别绘图保存")
 
-    # 磨坊任务便捷覆写参数
     mill = parser.add_argument_group("磨坊任务参数（--task MillAuto 时生效）")
     mill.add_argument("--collect-threshold", type=int, default=3, help="完成多少格后触发收菜+补单（默认 3）")
     mill.add_argument("--buffer", type=float, default=2.0, help="休眠额外缓冲秒数（默认 2.0）")
@@ -65,6 +53,19 @@ def build_parser() -> argparse.ArgumentParser:
     mill.add_argument("--start-recipe", type=str, default="新月薯泥", help="起始配方名称")
     mill.add_argument("--stop-when-empty", action="store_true", help="全部材料耗尽后直接退出")
     mill.add_argument("--no-keep-awake", action="store_true", help="关闭防熄屏保护")
+
+    home = parser.add_argument_group("家园任务参数（--task HomeDaily / DailyRoutine 时生效）")
+    home.add_argument("--feed-restaurant", action="store_true", help="家园日常中启用餐桌自动喂饭")
+
+    comm = parser.add_argument_group("委托任务参数（--task CommissionDaily 时生效）")
+    comm.add_argument(
+        "--commission-category",
+        choices=("daily_material", "daily_boss", "daily_equipment"),
+        default="daily_material",
+        help="委托类别（默认 daily_material）",
+    )
+    comm.add_argument("--stage-name", default="银光闪闪", help="目标委托关卡名称（默认 银光闪闪）")
+    comm.add_argument("--max-runs", type=int, default=1, help="最多挑战次数（默认 1）")
     return parser
 
 
@@ -73,7 +74,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     _setup_logging(args.debug)
 
-    controller = _build_controller(args)
+    controller = create_controller(
+        kind=args.controller,
+        window_keyword=args.window_keyword,
+        adb_address=args.adb_address,
+        dry_run=args.dry_run,
+        restore_cursor=args.restore_cursor,
+    )
     app = MaaAPApp(
         controller=controller,
         resource_dir=args.resource_dir,
@@ -100,9 +107,24 @@ def main(argv: list[str] | None = None) -> int:
                 "dry_run": args.dry_run,
             }
         }
-    elif args.task in ("DailyRoutine", "DailyClaim", "ReturnHomeMenu"):
+    elif args.task in ("DailyRoutine", "DailyClaim", "ReturnHomeMenu", "HomeDaily"):
         override["ReturnHomeMenu"] = {"custom_action_param": {"max_steps": 4, "dry_run": args.dry_run}}
         override["DailyClaim"] = {"custom_action_param": {"dry_run": args.dry_run}}
+        override["HomeDaily"] = {
+            "custom_action_param": {
+                "feed_restaurant": args.feed_restaurant,
+                "dry_run": args.dry_run,
+            }
+        }
+    elif args.task == "CommissionDaily":
+        override["CommissionDaily"] = {
+            "custom_action_param": {
+                "category": args.commission_category,
+                "stage_name": args.stage_name,
+                "max_runs": args.max_runs,
+                "dry_run": args.dry_run,
+            }
+        }
 
     try:
         ok = app.run_task(args.task, pipeline_override=override)

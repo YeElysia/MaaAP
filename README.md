@@ -52,8 +52,8 @@
 | **`MillAuto`** | ✅ 已可用 | 磨坊无轮询定时收菜与自动补单，自动切换 1～5 星品质与配方 |
 | **`DailyRoutine`** | ✅ 实机跑通 | 日常收菜一条龙：回主界面 → 邮件一键领取/删已读 → 商城免费礼盒 → 日常/周常活跃 → 大月卡任务与奖励 |
 | **`ReturnHomeMenu`** | ✅ 实机跑通 | 自动点击标题页「开始旅程」、关闭领奖弹窗并按 `ESC` 回到主界面 |
-| **家园日常扩展** | 🚧 规划中 | 建筑/牧场一键收取、孵化桩、餐桌喂饭与农田自动补种 |
-| **委托与体力本** | 🚧 规划中 | 每日委托与体力消耗（配合游戏内自动战斗） |
+| **`HomeDaily`** | ✅ 实机跑通 | 全流程在「家园中枢」内完成：建筑/牧场一键收取、孵化柱领取、可选餐桌饱食度检测与喂饭（买种子除外无需跑图） |
+| **`CommissionDaily`** | ✅ 已可用 | `F4` 每日委托与体力本：OCR 检查体力 → 自动选关单人挑战 → 结算领奖退出 |
 
 ---
 
@@ -80,15 +80,21 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 查看全部命令行参数
 .venv/bin/maa-ap --help
 
-# 执行日常收菜一条龙（建议先加 --dry-run 试跑确认识别）
+# 执行日常收菜一条龙（含邮件/商城/活跃/大月卡 + 家园中枢）
 .venv/bin/maa-ap --task DailyRoutine --dry-run
 .venv/bin/maa-ap --task DailyRoutine
+
+# 单独执行家园中枢收菜（可加 --feed-restaurant 开启餐桌喂饭）
+.venv/bin/maa-ap --task HomeDaily
+
+# 执行每日委托体力本（默认刷「银光闪闪」1 次）
+.venv/bin/maa-ap --task CommissionDaily --stage-name 银光闪闪 --max-runs 1
 
 # 执行磨坊自动收菜与生产
 .venv/bin/maa-ap --task MillAuto --start-recipe 新月薯泥 --qualities 1,2,3,4,5
 
-# 离线烟雾测试（无需启动游戏）
-.venv/bin/maa-ap --controller mock --task DailyRoutine --dry-run
+# 指定跨平台控制器（默认 auto：Linux 用 hyprland，Windows 用 win32；也支持 adb / mock）
+.venv/bin/maa-ap --controller auto --task DailyRoutine --dry-run
 ```
 
 > [!TIP]
@@ -124,9 +130,10 @@ MaaAP/
 - [x] Linux Hyprland + `/dev/uinput` 自定义控制器（支持自动发现图形环境变量与截屏超时保护）
 - [x] `MillAuto` 磨坊无轮询定时收菜与自动补单
 - [x] `DailyRoutine` 日常收菜一条龙与 `ReturnHomeMenu` 全局路由（已实机验证）
-- [ ] 家园日常扩展（建筑/牧场收取、孵化桩、餐桌、农田浇水补种）
-- [ ] 每日委托与体力本自动化
-- [ ] Windows (`Win32Controller`) 与安卓 (`AdbController`) 入口适配
+- [x] `HomeDaily` 家园中枢日常收菜（建筑/牧场一键收取、孵化柱领取、餐桌饱食度检测喂饭）
+- [x] `CommissionDaily` 每日委托与体力本自动化
+- [x] 跨平台控制器入口适配（`auto` / `hyprland` / `win32` / `adb` / `mock`）
+- [ ] 家园进图买种子模块（`SeedShop`）与图形界面（GUI）配置面板
 
 ---
 
