@@ -19,8 +19,6 @@ _INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
 
 
 def _make_handler(runner: QueueRunner):
-    html_bytes = _INDEX_HTML_PATH.read_bytes()
-
     class MaaAPGuiHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             logger.debug("GUI HTTP: " + format, *args)
@@ -43,9 +41,11 @@ def _make_handler(runner: QueueRunner):
 
         def do_GET(self) -> None:
             if self.path in ("/", "/index.html"):
+                html_bytes = _INDEX_HTML_PATH.read_bytes()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(html_bytes)))
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(html_bytes)
                 return
