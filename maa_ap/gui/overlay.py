@@ -1,0 +1,210 @@
+"""游戏画面空白处轻量悬浮提示窗（OSD Overlay）。
+
+基于 Python 标准库 tkinter 实现无边框、半透明、置顶、不抢焦点的状态小条，
+在自动磨坊、自动做料理或 ALAS 自动循环待机期间实时显示当前任务与进度。
+运行在独立子进程中，避免阻塞或干扰主任务线程与游戏键鼠焦点。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def _detect_game_window_rect(window_keyword: str = "azurpromilia") -> tuple[int, int, int, int] | None:
+    """在 Hyprland 下尝试定位游戏窗口 (x, y, w, h)，失败则返回 None。"""
+    try:
+        from maa_ap.controllers.hyprland_uinput import HyprlandUInputController
+
+        ctrl = HyprlandUInputController(window_keyword=window_keyword, dry_run=True)
+        env = ctrl._build_env()
+        out = subprocess.check_output(["hyprctl", "clients", "-j"], env=env, text=True, timeout=2.0)
+        clients = json.loads(out)
+        kw = window_keyword.lower()
+        for c in clients:
+            hay = f"{c.get('class', '')} {c.get('initialClass', '')} {c.get('title', '')}".lower()
+            if kw in hay:
+                ax, ay = c.get("at", [0, 0])
+                sw, sh = c.get("size", [1920, 1080])
+                return int(ax), int(ay), int(sw), int(sh)
+    except Exception:
+        pass
+    return None
+
+
+class GameOverlayHUD:
+    """管理独立子进程中的游戏 OSD 悬浮提示条（主进程通过 JSON 文件无锁更新文本）。"""
+
+    def __init__(self, window_keyword: str = "azurpromilia", position: str = "top_center"):
+        self.window_keyword = window_keyword
+        self.position = position
+        self._state_file = Path(tempfile.gettempdir()) / f"maa_ap_hud_{os.getpid()}.json"
+        self._proc: subprocess.Popen[str] | None = None
+
+    def start(self, title: str = "MaaAP", detail: str = "准备就绪", accent: str = "#38bdf8") -> bool:
+        self.update(title=title, detail=detail, accent=accent, visible=True)
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+
+        env = os.environ.copy()
+        # 补齐 Wayland/X11 显示环境变量，确保从无图形环境终端也能拉起悬浮窗
+        if not env.get("DISPLAY"):
+            env["DISPLAY"] = ":0"
+        rect = _detect_game_window_rect(self.window_keyword)
+        rect_arg = ",".join(str(v) for v in rect) if rect else ""
+        try:
+            self._proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "maa_ap.gui.overlay",
+                    str(self._state_file),
+                    self.position,
+                    rect_arg,
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            return True
+        except Exception as exc:
+            logger.debug("启动游戏悬浮提示窗失败（不影响主任务运行）: %s", exc)
+            self._proc = None
+            return False
+
+    def update(
+        self,
+        title: str,
+        detail: str = "",
+        accent: str = "#38bdf8",
+        visible: bool = True,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "title": title,
+            "detail": detail,
+            "accent": accent,
+            "visible": visible,
+            "ts": time.time(),
+        }
+        try:
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._state_file)
+        except Exception:
+            pass
+
+    def stop(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+        try:
+            if self._state_file.exists():
+                self._state_file.unlink()
+        except Exception:
+            pass
+
+
+def _run_overlay_process(state_path: Path, position: str, rect_str: str) -> None:
+    """独立子进程入口：渲染无边框半透明置顶小条并定时读取状态文件刷新。"""
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title("MaaAP HUD")
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    try:
+        root.attributes("-alpha", 0.86)
+    except Exception:
+        pass
+    root.configure(bg="#111827")
+
+    win_w, win_h = 340, 56
+    if rect_str:
+        gx, gy, gw, gh = (int(x) for x in rect_str.split(","))
+    else:
+        gx, gy = 0, 0
+        gw, gh = root.winfo_screenwidth(), root.winfo_screenheight()
+
+    if position == "top_right":
+        px = gx + max(16, gw - win_w - 24)
+        py = gy + 78
+    elif position == "bottom_left":
+        px = gx + 24
+        py = gy + max(24, gh - win_h - 68)
+    else:  # 默认 top_center：游戏顶部中央空白区，避开左上小地图和右上快捷键
+        px = gx + max(16, (gw - win_w) // 2)
+        py = gy + 14
+
+    root.geometry(f"{win_w}x{win_h}+{px}+{py}")
+
+    bar = tk.Frame(root, bg="#38bdf8", width=4)
+    bar.pack(side="left", fill="y")
+
+    content = tk.Frame(root, bg="#111827", padx=10, pady=6)
+    content.pack(side="left", fill="both", expand=True)
+
+    title_lbl = tk.Label(
+        content,
+        text="MaaAP 运行中",
+        fg="#f8fafc",
+        bg="#111827",
+        font=("Noto Sans CJK SC", 10, "bold"),
+        anchor="w",
+    )
+    title_lbl.pack(fill="x")
+
+    detail_lbl = tk.Label(
+        content,
+        text="正在初始化...",
+        fg="#94a3b8",
+        bg="#111827",
+        font=("Noto Sans CJK SC", 9),
+        anchor="w",
+    )
+    detail_lbl.pack(fill="x")
+
+    def _poll() -> None:
+        if not state_path.exists():
+            root.destroy()
+            return
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            if not data.get("visible", True):
+                root.withdraw()
+            else:
+                root.deiconify()
+                title_lbl.config(text=str(data.get("title", "MaaAP"))[:36])
+                detail_lbl.config(text=str(data.get("detail", ""))[:44])
+                bar.config(bg=str(data.get("accent", "#38bdf8")))
+        except Exception:
+            pass
+        root.after(400, _poll)
+
+    root.after(100, _poll)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2:
+        _run_overlay_process(
+            Path(sys.argv[1]),
+            sys.argv[2] if len(sys.argv) >= 3 else "top_center",
+            sys.argv[3] if len(sys.argv) >= 4 else "",
+        )

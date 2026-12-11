@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
 import logging
 import threading
@@ -15,10 +16,23 @@ from typing import Any
 from maa_ap.app import MaaAPApp
 from maa_ap.controllers import create_controller
 from maa_ap.daily_state import DailyStateStore
+from maa_ap.gui.overlay import GameOverlayHUD
 from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY
 from maa_ap.tasks.seed_shop import DEFAULT_BUY_SEEDS
 
 logger = logging.getLogger(__name__)
+
+
+def compute_next_run(mode: str, interval_minutes: int = 120, now_ts: float | None = None) -> float:
+    """ALAS 风格调度时间计算：daily 推至下一游戏日 04:05，interval 推至 N 分钟后，manual 返回 0。"""
+    now = dt.datetime.fromtimestamp(now_ts) if now_ts is not None else dt.datetime.now()
+    if mode == "daily":
+        today_reset = now.replace(hour=4, minute=5, second=0, microsecond=0)
+        target = today_reset if now < today_reset else today_reset + dt.timedelta(days=1)
+        return target.timestamp()
+    if mode == "interval":
+        return now.timestamp() + max(1, int(interval_minutes)) * 60
+    return 0.0
 
 
 @dataclass
@@ -27,6 +41,10 @@ class TaskQueueItem:
     name: str
     description: str
     enabled: bool = True
+    group: str = "日常"
+    schedule_mode: str = "daily"  # daily | interval | manual
+    interval_minutes: int = 120
+    next_run: float = 0.0
     params: dict[str, Any] = field(default_factory=dict)
 
 
@@ -38,6 +56,8 @@ class QueueConfig:
     dry_run: bool = False
     debug: bool = False
     skip_completed_today: bool = True
+    show_overlay: bool = True
+    overlay_position: str = "top_center"
     tasks: list[TaskQueueItem] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -48,6 +68,8 @@ class QueueConfig:
             "dry_run": self.dry_run,
             "debug": self.debug,
             "skip_completed_today": self.skip_completed_today,
+            "show_overlay": self.show_overlay,
+            "overlay_position": self.overlay_position,
             "tasks": [asdict(t) for t in self.tasks],
         }
 
@@ -70,6 +92,10 @@ class QueueConfig:
                     name=str(raw.get("name", base.name if base else tid)),
                     description=str(raw.get("description", base.description if base else "")),
                     enabled=bool(raw.get("enabled", base.enabled if base else False)),
+                    group=str(raw.get("group", base.group if base else "日常")),
+                    schedule_mode=str(raw.get("schedule_mode", base.schedule_mode if base else "daily")),
+                    interval_minutes=max(1, int(raw.get("interval_minutes", base.interval_minutes if base else 120))),
+                    next_run=float(raw.get("next_run", base.next_run if base else 0.0)),
                     params=merged_params,
                 )
             )
@@ -87,18 +113,22 @@ class QueueConfig:
             dry_run=bool(data.get("dry_run", False)),
             debug=bool(data.get("debug", False)),
             skip_completed_today=bool(data.get("skip_completed_today", True)),
+            show_overlay=bool(data.get("show_overlay", True)),
+            overlay_position=str(data.get("overlay_position", "top_center")),
             tasks=tasks,
         )
 
 
 def default_queue_tasks() -> list[TaskQueueItem]:
-    """默认推荐的任务执行顺序与参数模板。"""
+    """默认推荐的任务执行顺序、分组标签与 ALAS 调度策略。"""
     return [
         TaskQueueItem(
             id="ReturnHomeMenu",
             name="回主界面 / 进游戏",
             description="自动点击标题页「开始旅程」、关闭弹窗并按 ESC 回到主界面",
             enabled=True,
+            group="日常",
+            schedule_mode="daily",
             params={"max_steps": 4},
         ),
         TaskQueueItem(
@@ -106,6 +136,8 @@ def default_queue_tasks() -> list[TaskQueueItem]:
             name="每日收菜（邮件/商城/活跃/大月卡）",
             description="依次领取邮件、商城免费礼盒、日常/周常活跃与大月卡奖励",
             enabled=True,
+            group="日常",
+            schedule_mode="daily",
             params={
                 "claim_mail": True,
                 "delete_read_mail": True,
@@ -116,9 +148,12 @@ def default_queue_tasks() -> list[TaskQueueItem]:
         ),
         TaskQueueItem(
             id="HomeDaily",
-            name="家园中枢全套日常",
-            description="建筑/牧场一键收取、订单提交、耕作添种、孵化领蛋+放新蛋、餐桌喂饭",
+            name="家园中枢基础收菜",
+            description="建筑/牧场一键收取、订单提交、耕作限 8 格放种、孵化领蛋+放新蛋、餐桌仅喂小麦波波饼",
             enabled=True,
+            group="家园",
+            schedule_mode="interval",
+            interval_minutes=120,
             params={
                 "claim_buildings": True,
                 "claim_ranch": True,
@@ -141,9 +176,45 @@ def default_queue_tasks() -> list[TaskQueueItem]:
             name="进家园购买每日限购种子",
             description="唯一需要进家园的任务：按 H 复位出生点 → 走至栗栗花小铺买光除月麻外的全部种子",
             enabled=False,
+            group="家园",
+            schedule_mode="daily",
             params={
                 "seeds": list(DEFAULT_BUY_SEEDS),
                 "reset_spawn": True,
+                "leave_home_after": True,
+            },
+        ),
+        TaskQueueItem(
+            id="MillAuto",
+            name="挂机磨坊（收菜与补单）",
+            description="从家园中枢远程打开磨坊，无轮询定时休眠收菜补单，支持自动切换 1~5★ 品质与配方",
+            enabled=False,
+            group="家园",
+            schedule_mode="interval",
+            interval_minutes=60,
+            params={
+                "collect_threshold": 3,
+                "buffer_sec": 2.0,
+                "qualities": [1, 2, 3, 4, 5],
+                "start_recipe": "新月薯泥",
+                "stop_when_empty": True,
+                "keep_awake": True,
+                "open_from_hub": True,
+            },
+        ),
+        TaskQueueItem(
+            id="CookAuto",
+            name="自动做料理（料理铺/烹饪锅）",
+            description="从家园中枢打开料理铺/烹饪锅，收取成品并按配方清单制作波波饼/金汉堡/金炖菜",
+            enabled=False,
+            group="家园",
+            schedule_mode="interval",
+            interval_minutes=180,
+            params={
+                "recipes": ["小麦波波饼", "金麦腿扒千层", "暖洋洋炖菜"],
+                "prefer_high_quality": True,
+                "max_batches": 4,
+                "claim_finished": True,
             },
         ),
         TaskQueueItem(
@@ -151,6 +222,8 @@ def default_queue_tasks() -> list[TaskQueueItem]:
             name="每日委托体力本",
             description="F4 进入日常委托：已通关用 F1 自动战斗，未通关自动三槽轮换",
             enabled=False,
+            group="委托",
+            schedule_mode="daily",
             params={
                 "category": "daily_material",
                 "stage_name": "银光闪闪",
@@ -164,24 +237,11 @@ def default_queue_tasks() -> list[TaskQueueItem]:
             name="全委托零体力开荒",
             description="遍历基础材料/首领/武备未满星难度，速切连携通关后 ESC 退出（0 体力）",
             enabled=False,
+            group="委托",
+            schedule_mode="manual",
             params={
                 "categories": ["daily_material", "daily_boss", "daily_equipment"],
                 "max_clears": 50,
-            },
-        ),
-        TaskQueueItem(
-            id="MillAuto",
-            name="磨坊自动收菜与生产",
-            description="支持从家园中枢远程打开磨坊，无轮询定时休眠收菜补单",
-            enabled=False,
-            params={
-                "collect_threshold": 3,
-                "buffer_sec": 2.0,
-                "qualities": [1, 2, 3, 4, 5],
-                "start_recipe": "新月薯泥",
-                "stop_when_empty": True,
-                "keep_awake": True,
-                "open_from_hub": True,
             },
         ),
     ]
@@ -247,6 +307,12 @@ class QueueRunner:
         self._log_handler = _MemoryLogHandler(self._logs, self._log_lock)
 
         self._running = False
+        self._loop_mode = False
+        self._loop_state = "idle"  # idle | running | waiting
+        self._next_wake_task_id: str | None = None
+        self._next_wake_task_name: str | None = None
+        self._next_wake_at: float | None = None
+        self._wake_event = threading.Event()
         self._stop_requested = False
         self._current_task_id: str | None = None
         self._task_statuses: dict[str, str] = {}
@@ -254,6 +320,7 @@ class QueueRunner:
         self._finished_at: float | None = None
         self._thread: threading.Thread | None = None
         self._app: MaaAPApp | None = None
+        self._overlay: GameOverlayHUD | None = None
 
     def get_config(self) -> QueueConfig:
         with self._lock:
@@ -280,9 +347,15 @@ class QueueRunner:
         with self._lock:
             status = {
                 "running": self._running,
+                "loop_mode": self._loop_mode,
+                "loop_state": self._loop_state,
+                "next_wake_task_id": self._next_wake_task_id,
+                "next_wake_task_name": self._next_wake_task_name,
+                "next_wake_at": self._next_wake_at,
                 "stop_requested": self._stop_requested,
                 "current_task_id": self._current_task_id,
                 "task_statuses": dict(self._task_statuses),
+                "task_next_runs": {t.id: t.next_run for t in self._config.tasks},
                 "started_at": self._started_at,
                 "finished_at": self._finished_at,
                 "daily_state": self._daily_state.get_snapshot(),
@@ -290,6 +363,18 @@ class QueueRunner:
         with self._log_lock:
             status["logs"] = list(self._logs)
         return status
+
+    def trigger_now(self, task_id: str) -> QueueConfig:
+        """将指定任务的下次运行时间重置为立即就绪，并在自动循环待机时立刻唤醒。"""
+        with self._lock:
+            target = next((t for t in self._config.tasks if t.id == task_id), None)
+            if target is None:
+                raise ValueError(f"未知任务 ID: {task_id}")
+            target.next_run = 0.0
+            save_queue_config(self._config, self.config_path)
+            cfg_copy = copy.deepcopy(self._config)
+        self._wake_event.set()
+        return cfg_copy
 
     def reset_daily_state(self) -> dict[str, Any]:
         with self._lock:
@@ -350,34 +435,151 @@ class QueueRunner:
         self._thread.start()
         return True
 
+    def start_loop(self, blocking: bool = False) -> bool:
+        """启动 ALAS 风格自动队列循环：按 next_run 自动执行到期任务并低占用待机倒计时。"""
+        with self._lock:
+            if self._running:
+                return False
+            self._running = True
+            self._loop_mode = True
+            self._loop_state = "running"
+            self._next_wake_task_id = None
+            self._next_wake_task_name = None
+            self._next_wake_at = None
+            self._stop_requested = False
+            self._wake_event.clear()
+            self._current_task_id = None
+            self._started_at = time.time()
+            self._finished_at = None
+            self._task_statuses = {
+                t.id: ("pending" if t.enabled else "disabled") for t in self._config.tasks
+            }
+
+        if blocking:
+            self._run_loop_worker()
+            return True
+
+        self._thread = threading.Thread(target=self._run_loop_worker, daemon=True)
+        self._thread.start()
+        return True
+
     def stop(self) -> None:
         with self._lock:
             self._stop_requested = True
             app = self._app
+        self._wake_event.set()
         if app is not None:
             app.stop()
 
-    def _run_worker(self, cfg: QueueConfig) -> None:
+    def _start_overlay_if_needed(self, cfg: QueueConfig, title: str, detail: str) -> GameOverlayHUD | None:
+        if not cfg.show_overlay or cfg.controller == "mock":
+            return None
+        hud = GameOverlayHUD(window_keyword=cfg.window_keyword, position=cfg.overlay_position)
+        hud.start(title=title, detail=detail)
+        with self._lock:
+            self._overlay = hud
+        return hud
+
+    def _stop_overlay(self) -> None:
+        with self._lock:
+            hud = self._overlay
+            self._overlay = None
+        if hud is not None:
+            hud.stop()
+
+    def _run_loop_worker(self) -> None:
+        """ALAS 风格无限循环调度线程。"""
         root_logger = logging.getLogger()
         prev_level = root_logger.level
         if prev_level == logging.NOTSET or prev_level > logging.INFO:
             root_logger.setLevel(logging.INFO)
         root_logger.addHandler(self._log_handler)
+        hud: GameOverlayHUD | None = None
+        try:
+            cfg = self.get_config()
+            hud = self._start_overlay_if_needed(cfg, "MaaAP 自动循环", "正在检查到期任务...")
+            logger.info("=== [ALAS 调度器] 已开启自动队列循环 ===")
+
+            while True:
+                with self._lock:
+                    if self._stop_requested:
+                        break
+                    cfg = copy.deepcopy(self._config)
+
+                now_ts = time.time()
+                schedulable = [t for t in cfg.tasks if t.enabled and t.schedule_mode != "manual"]
+                if not schedulable:
+                    logger.info("[ALAS 调度器] 没有已启用且可循环的任务，自动退出循环")
+                    break
+
+                due_tasks = [t for t in schedulable if t.next_run <= now_ts]
+                if due_tasks:
+                    with self._lock:
+                        self._loop_state = "running"
+                        self._next_wake_task_id = None
+                        self._next_wake_task_name = None
+                        self._next_wake_at = None
+
+                    self._execute_batch(cfg, due_tasks, update_schedule=True, hud=hud)
+                    continue
+
+                # 无到期任务：计算最近一次唤醒时间并进入低占用待机
+                nxt = min(schedulable, key=lambda t: t.next_run)
+                with self._lock:
+                    self._loop_state = "waiting"
+                    self._current_task_id = None
+                    self._next_wake_task_id = nxt.id
+                    self._next_wake_task_name = nxt.name
+                    self._next_wake_at = nxt.next_run
+
+                wait_sec = max(0.0, nxt.next_run - time.time())
+                logger.info(
+                    "[ALAS 调度器] 进入待机，下一个任务「%s」将在 %.0f 秒后自动执行",
+                    nxt.name,
+                    wait_sec,
+                )
+                self._wake_event.clear()
+                while not self._stop_requested:
+                    rem = nxt.next_run - time.time()
+                    if rem <= 0:
+                        break
+                    if hud is not None:
+                        mins, secs = divmod(int(rem), 60)
+                        hrs, mins = divmod(mins, 60)
+                        rem_str = f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs else f"{mins:02d}:{secs:02d}"
+                        hud.update(
+                            title="MaaAP 待机中",
+                            detail=f"下一个: {nxt.name} ({rem_str})",
+                            accent="#64748b",
+                        )
+                    if self._wake_event.wait(timeout=min(1.0, rem)):
+                        break
+        except Exception as exc:
+            logger.exception("[ALAS 调度器] 自动循环异常: %s", exc)
+        finally:
+            self._stop_overlay()
+            with self._lock:
+                self._app = None
+                self._running = False
+                self._loop_mode = False
+                self._loop_state = "idle"
+                self._next_wake_task_id = None
+                self._next_wake_task_name = None
+                self._next_wake_at = None
+                self._current_task_id = None
+                self._finished_at = time.time()
+            root_logger.removeHandler(self._log_handler)
+            root_logger.setLevel(prev_level)
+
+    def _execute_batch(
+        self,
+        cfg: QueueConfig,
+        tasks_to_run: list[TaskQueueItem],
+        update_schedule: bool,
+        hud: GameOverlayHUD | None,
+    ) -> None:
         app: MaaAPApp | None = None
         try:
-            enabled_tasks = [t for t in cfg.tasks if t.enabled]
-            if not enabled_tasks:
-                logger.info("队列中没有已启用的任务，直接结束")
-                return
-
-            logger.info(
-                "开始按顺序执行 %d 个任务: %s | controller=%s | dry_run=%s",
-                len(enabled_tasks),
-                [t.name for t in enabled_tasks],
-                cfg.controller,
-                cfg.dry_run,
-            )
-
             controller = create_controller(
                 kind=cfg.controller,
                 window_keyword=cfg.window_keyword,
@@ -393,13 +595,14 @@ class QueueRunner:
                 self._app = app
             app.init()
 
-            for item in enabled_tasks:
+            for item in tasks_to_run:
                 with self._lock:
                     if self._stop_requested:
                         self._task_statuses[item.id] = "stopped"
                         continue
                     if (
-                        cfg.skip_completed_today
+                        not update_schedule
+                        and cfg.skip_completed_today
                         and not cfg.dry_run
                         and self._daily_state.is_completed_today(item.id)
                     ):
@@ -409,9 +612,15 @@ class QueueRunner:
                     self._current_task_id = item.id
                     self._task_statuses[item.id] = "running"
 
+                if hud is not None:
+                    hud.update(
+                        title=f"MaaAP · {item.name}",
+                        detail=f"分组: {item.group} | 正在执行...",
+                        accent="#38bdf8",
+                    )
+
                 params = copy.deepcopy(item.params)
                 params["dry_run"] = cfg.dry_run
-                # 单任务执行时阻断 Pipeline 中的 next 跳转，完全由队列管理器控制顺序
                 override: dict[str, Any] = {
                     item.id: {
                         "custom_action_param": params,
@@ -432,15 +641,52 @@ class QueueRunner:
                     self._task_statuses[item.id] = status
                     if status == "done" and not cfg.dry_run:
                         self._daily_state.mark_completed(item.id)
+                    if update_schedule and status == "done":
+                        # 推算并持久化该任务的下一次执行时间
+                        nxt_ts = compute_next_run(item.schedule_mode, item.interval_minutes)
+                        for stored in self._config.tasks:
+                            if stored.id == item.id:
+                                stored.next_run = nxt_ts
+                                break
+                        save_queue_config(self._config, self.config_path)
                 logger.info("=== [队列] 任务结束: %s -> %s ===", item.name, status)
-        except Exception as exc:
-            logger.exception("任务队列初始化或运行失败: %s", exc)
         finally:
             if app is not None:
                 app.close()
             with self._lock:
                 self._app = None
+
+    def _run_worker(self, cfg: QueueConfig) -> None:
+        root_logger = logging.getLogger()
+        prev_level = root_logger.level
+        if prev_level == logging.NOTSET or prev_level > logging.INFO:
+            root_logger.setLevel(logging.INFO)
+        root_logger.addHandler(self._log_handler)
+        hud: GameOverlayHUD | None = None
+        try:
+            enabled_tasks = [t for t in cfg.tasks if t.enabled]
+            if not enabled_tasks:
+                logger.info("队列中没有已启用的任务，直接结束")
+                return
+
+            hud = self._start_overlay_if_needed(cfg, "MaaAP 执行中", f"共 {len(enabled_tasks)} 个任务")
+            logger.info(
+                "开始按顺序执行 %d 个任务: %s | controller=%s | dry_run=%s",
+                len(enabled_tasks),
+                [t.name for t in enabled_tasks],
+                cfg.controller,
+                cfg.dry_run,
+            )
+            self._execute_batch(cfg, enabled_tasks, update_schedule=False, hud=hud)
+        except Exception as exc:
+            logger.exception("任务队列初始化或运行失败: %s", exc)
+        finally:
+            self._stop_overlay()
+            with self._lock:
+                self._app = None
                 self._running = False
+                self._loop_mode = False
+                self._loop_state = "idle"
                 self._current_task_id = None
                 self._finished_at = time.time()
             root_logger.removeHandler(self._log_handler)

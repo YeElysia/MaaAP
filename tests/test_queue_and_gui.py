@@ -58,7 +58,7 @@ def test_queue_runner_executes_in_custom_order(tmp_path: Path):
 
     # 验证日志中 HomeDaily 确实先于 DailyClaim 执行
     joined = "\n".join(st["logs"])
-    assert joined.index("开始任务: 家园中枢全套日常") < joined.index("开始任务: 每日收菜")
+    assert joined.index("(HomeDaily)") < joined.index("(DailyClaim)")
 
 
 def test_gui_http_api_roundtrip(tmp_path: Path):

@@ -98,6 +98,23 @@ def _make_handler(runner: QueueRunner):
                     self._send_json(HTTPStatus.OK, {"ok": started, "task_id": task_id})
                     return
 
+                if self.path == "/api/loop/start":
+                    data = self._read_json()
+                    if data:
+                        runner.update_config(data)
+                    started = runner.start_loop(blocking=False)
+                    self._send_json(HTTPStatus.OK, {"ok": started})
+                    return
+
+                if self.path == "/api/task/trigger-now":
+                    data = self._read_json()
+                    task_id = str(data.get("task_id", "")).strip()
+                    if not task_id:
+                        raise ValueError("缺少 task_id 参数")
+                    cfg = runner.trigger_now(task_id)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg.to_dict()})
+                    return
+
                 if self.path == "/api/stop":
                     runner.stop()
                     self._send_json(HTTPStatus.OK, {"ok": True})

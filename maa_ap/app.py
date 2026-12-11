@@ -14,6 +14,7 @@ from maa.tasker import Tasker
 from maa_ap.tasks import (
     ClearAllCommissionsAction,
     CommissionDailyAction,
+    CookAutoAction,
     DailyClaimAction,
     HomeDailyAction,
     LogMarkerAction,
@@ -91,6 +92,7 @@ class MaaAPApp:
         self.resource.register_custom_action("CommissionDaily", CommissionDailyAction())
         self.resource.register_custom_action("ClearAllCommissions", ClearAllCommissionsAction())
         self.resource.register_custom_action("SeedShop", SeedShopAction())
+        self.resource.register_custom_action("CookAuto", CookAutoAction())
 
     def run_task(self, entry: str, pipeline_override: dict[str, Any] | None = None) -> bool:
         if not self._initialized:

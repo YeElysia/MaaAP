@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--task",
         default="MillAuto",
-        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / SeedShop / CommissionDaily / ClearAllCommissions / ReturnHomeMenu）",
+        help="要执行的 Pipeline 入口节点名（默认 MillAuto，可选 DailyRoutine / HomeDaily / SeedShop / CookAuto / CommissionDaily / ClearAllCommissions / ReturnHomeMenu）",
     )
     parser.add_argument(
         "--controller",
@@ -186,6 +186,12 @@ def main(argv: list[str] | None = None) -> int:
         override["SeedShop"] = {
             "custom_action_param": {
                 "seeds": [s.strip() for s in args.seeds.split(",") if s.strip()],
+                "dry_run": args.dry_run,
+            }
+        }
+    elif args.task == "CookAuto":
+        override["CookAuto"] = {
+            "custom_action_param": {
                 "dry_run": args.dry_run,
             }
         }

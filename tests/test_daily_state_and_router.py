@@ -15,10 +15,54 @@ from maa_ap.controllers.mock_controller import MockController
 from maa_ap.daily_state import DailyStateStore, game_day_key
 from maa_ap.gui.server import create_gui_server
 from maa_ap.navigator import PageGraph
-from maa_ap.queue import QueueRunner
+from maa_ap.queue import QueueRunner, compute_next_run
 from maa_ap.tasks.home import DEFAULT_SEED_PRIORITY, EXCLUDED_AUTO_SEEDS, HomeDailyConfig
 from maa_ap.tasks.seed_shop import ALL_SEEDS, DEFAULT_BUY_SEEDS, SeedShopConfig
 from maa_ap.vision.fast import is_loading_screen, wait_ui_stable
+
+
+def test_alas_compute_next_run_and_loop(tmp_path: Path) -> None:
+    import time
+
+    # daily 模式：03:00 -> 当日 04:05；18:00 -> 次日 04:05
+    t_early = dt.datetime(2026, 12, 11, 3, 0, 0).timestamp()
+    t_late = dt.datetime(2026, 12, 11, 18, 0, 0).timestamp()
+    assert dt.datetime.fromtimestamp(compute_next_run("daily", now_ts=t_early)) == dt.datetime(2026, 12, 11, 4, 5, 0)
+    assert dt.datetime.fromtimestamp(compute_next_run("daily", now_ts=t_late)) == dt.datetime(2026, 12, 12, 4, 5, 0)
+    assert abs(compute_next_run("interval", interval_minutes=30, now_ts=t_late) - (t_late + 1800)) < 1.0
+    assert compute_next_run("manual", now_ts=t_late) == 0.0
+
+    # ALAS 自动循环端到端：执行到期 CookAuto -> 自动推算 next_run -> 进入 waiting 待机 -> 安全停止
+    runner = QueueRunner(config_path=tmp_path / "cfg.json", daily_state_path=tmp_path / "daily.json")
+    cfg = runner.get_config()
+    cfg.controller = "mock"
+    cfg.dry_run = True
+    cfg.show_overlay = False
+    for t in cfg.tasks:
+        t.enabled = t.id == "CookAuto"
+        t.schedule_mode = "interval"
+        t.interval_minutes = 60
+        t.next_run = 0.0
+    runner.update_config(cfg.to_dict())
+
+    assert runner.start_loop(blocking=False) is True
+    deadline = time.time() + 15.0
+    entered_waiting = False
+    while time.time() < deadline:
+        st = runner.get_status()
+        if st["loop_state"] == "waiting" and st["next_wake_task_id"] == "CookAuto":
+            entered_waiting = True
+            assert st["task_next_runs"]["CookAuto"] > time.time() + 1800
+            break
+        time.sleep(0.15)
+    runner.stop()
+    assert entered_waiting is True
+
+    # 等待循环线程彻底停止
+    end_deadline = time.time() + 5.0
+    while time.time() < end_deadline and runner.get_status()["running"]:
+        time.sleep(0.1)
+    assert runner.get_status()["running"] is False
 
 
 def test_seed_strategy_defaults_follow_guide() -> None:

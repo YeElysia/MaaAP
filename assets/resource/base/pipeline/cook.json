@@ -1,0 +1,17 @@
+{
+  "CookAuto": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "CookAuto",
+    "custom_action_param": {
+      "recipes": [
+        "小麦波波饼",
+        "金麦腿扒千层",
+        "暖洋洋炖菜"
+      ],
+      "prefer_high_quality": true,
+      "max_batches": 4,
+      "claim_finished": true
+    }
+  }
+}

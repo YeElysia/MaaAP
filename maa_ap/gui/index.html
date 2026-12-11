@@ -426,6 +426,41 @@
   .pill-done, .pill-skipped_today { background: var(--ok-soft); color: var(--ok); }
   .pill-failed { background: var(--err-soft); color: var(--err); }
   .pill-stopped { background: var(--warn-soft); color: var(--warn); }
+  .pill-group { background: var(--surface-sub); color: var(--text-2); border: 1px solid var(--border); }
+  .pill-group-家园 { background: rgba(16, 185, 129, 0.12); color: var(--ok); border-color: transparent; }
+  .pill-group-委托 { background: rgba(217, 119, 6, 0.12); color: var(--warn); border-color: transparent; }
+  .pill-sched { background: var(--surface-sub); color: var(--muted); font-weight: 500; }
+  .group-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+  .group-tab {
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: var(--surface-sub);
+    border: 1px solid transparent;
+    color: var(--text-2);
+  }
+  .group-tab.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .sched-card {
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sched-row {
+    display: grid;
+    grid-template-columns: 1fr 110px auto;
+    gap: 8px;
+    align-items: end;
+  }
 
   .row-actions { display: flex; align-items: center; gap: 4px; }
   .row-actions button { padding: 3px 7px; font-size: 11.5px; }
@@ -588,9 +623,10 @@
       </div>
       <div class="current-task-hint" id="currentTaskText">点击下方启动按顺序执行</div>
       <div class="ctrl-actions">
-        <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 启动队列</button>
-        <button id="btnStop" class="btn-danger" onclick="stopQueue()" disabled>■ 停止</button>
+        <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 单次运行</button>
+        <button id="btnLoop" class="btn-primary" style="background:var(--ok);border-color:var(--ok)" onclick="startLoop()">⟳ 自动循环</button>
       </div>
+      <button id="btnStop" class="btn-danger" style="width:100%" onclick="stopQueue()" disabled>■ 停止运行</button>
     </div>
 
     <nav class="nav-group">
@@ -644,6 +680,12 @@
               </div>
             </div>
             <div class="panel-body">
+              <div class="group-tabs" id="groupTabs">
+                <button class="group-tab active" data-group="全部" onclick="setGroupFilter('全部')">全部</button>
+                <button class="group-tab" data-group="日常" onclick="setGroupFilter('日常')">日常</button>
+                <button class="group-tab" data-group="家园" onclick="setGroupFilter('家园')">家园</button>
+                <button class="group-tab" data-group="委托" onclick="setGroupFilter('委托')">委托</button>
+              </div>
               <div class="task-list" id="taskList"></div>
             </div>
           </div>
@@ -654,6 +696,7 @@
               <span style="font-size:12px;color:var(--muted)" id="paramSub">点击左侧任务切换</span>
             </div>
             <div class="panel-body">
+              <div id="schedBox"></div>
               <div id="paramForm" class="form-grid"></div>
             </div>
           </div>
@@ -720,6 +763,18 @@
             <div class="panel-body">
               <div class="form-grid">
                 <label class="field-toggle">
+                  <span>游戏画面空白处显示悬浮提示窗（OSD）</span>
+                  <span class="switch"><input type="checkbox" id="gShowOverlay" onchange="syncGlobal()" /><span class="slider"></span></span>
+                </label>
+                <label class="field">
+                  <span class="field-label">悬浮提示窗停靠位置</span>
+                  <select id="gOverlayPos" onchange="syncGlobal()">
+                    <option value="top_center">游戏顶部中央（推荐，避开小地图与快捷键）</option>
+                    <option value="top_right">游戏右上角下方</option>
+                    <option value="bottom_left">游戏左下角</option>
+                  </select>
+                </label>
+                <label class="field-toggle">
                   <span>自动跳过今日已完成日常（04:00 跨日刷新）</span>
                   <span class="switch"><input type="checkbox" id="gSkipToday" onchange="syncGlobal()" /><span class="slider"></span></span>
                 </label>
@@ -780,10 +835,14 @@ const PARAM_LABELS = {
   open_from_hub: "从家园中枢远程打开磨坊",
   seeds: "目标种子清单（逗号分隔）",
   reset_spawn: "进家园前按 H 复位出生点",
-  leave_home_after: "买完后按 H 离开家园回大世界"
+  leave_home_after: "买完后按 H 离开家园回大世界",
+  recipes: "制作配方清单（逗号分隔）",
+  prefer_high_quality: "勾选「优先高品质食材」（金料理推荐开启）",
+  max_batches: "本轮最多下单批数",
+  claim_finished: "制作前先收取已完成料理"
 };
 
-const WIDE_KEYS = new Set(["seed_priority", "seeds", "categories"]);
+const WIDE_KEYS = new Set(["seed_priority", "seeds", "categories", "recipes"]);
 
 const PARAM_PRESETS = {
   seed_priority: [
@@ -793,6 +852,10 @@ const PARAM_PRESETS = {
   seeds: [
     { label: "除月麻外 11 种全买（推荐）", val: ["金麦种子","新月薯种子","丰盈玉米种子","脆心红萝种子","红茄种子","糖心包菜种子","狼椒种子","水灵瓜种子","金沙南瓜种子","派派种子","云棉种子"] },
     { label: "仅买金料理 7 种", val: ["红茄种子","派派种子","新月薯种子","金麦种子","狼椒种子","丰盈玉米种子","糖心包菜种子"] }
+  ],
+  recipes: [
+    { label: "波波饼 + 金汉堡 + 金炖菜", val: ["小麦波波饼","金麦腿扒千层","暖洋洋炖菜"] },
+    { label: "仅做小麦波波饼（餐桌口粮）", val: ["小麦波波饼"] }
   ]
 };
 
@@ -811,9 +874,15 @@ const DAILY_PRESET_IDS = new Set(["ReturnHomeMenu", "DailyClaim", "HomeDaily"]);
 let cfg = null;
 let selectedId = null;
 let dragIndex = null;
+let groupFilter = "全部";
 let taskStatuses = {};
+let taskNextRuns = {};
 let dailyState = { day: "", completed: {} };
 let isRunning = false;
+let isLoopMode = false;
+let loopState = "idle";
+let nextWakeName = null;
+let nextWakeAt = null;
 let currentTaskId = null;
 let startedAt = null;
 let rawLogs = [];
@@ -887,6 +956,8 @@ function renderAll() {
   document.getElementById("gController").value = cfg.controller || "auto";
   document.getElementById("gKeyword").value = cfg.window_keyword || "azurpromilia";
   document.getElementById("gAdb").value = cfg.adb_address || "";
+  document.getElementById("gShowOverlay").checked = cfg.show_overlay !== false;
+  document.getElementById("gOverlayPos").value = cfg.overlay_position || "top_center";
   document.getElementById("gSkipToday").checked = cfg.skip_completed_today !== false;
   document.getElementById("gDryRun").checked = !!cfg.dry_run;
   document.getElementById("gDebug").checked = !!cfg.debug;
@@ -894,6 +965,27 @@ function renderAll() {
   renderTasks();
   renderParams();
   renderDailySummary();
+}
+
+function setGroupFilter(grp) {
+  groupFilter = grp;
+  document.querySelectorAll("#groupTabs .group-tab").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.group === grp);
+  });
+  renderTasks();
+}
+
+function formatNextRun(task) {
+  if (task.schedule_mode === "manual") return "仅手动";
+  const ts = taskNextRuns[task.id] !== undefined ? taskNextRuns[task.id] : (task.next_run || 0);
+  const now = Date.now() / 1000;
+  if (!ts || ts <= now) return "已到期";
+  const d = new Date(ts * 1000);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const today = new Date();
+  const isToday = d.getDate() === today.getDate() && d.getMonth() === today.getMonth();
+  return (isToday ? "今日 " : "明日 ") + `${hh}:${mm}`;
 }
 
 function renderDailySummary() {
@@ -914,6 +1006,7 @@ function renderTasks() {
   const completedMap = (dailyState && dailyState.completed) || {};
 
   cfg.tasks.forEach((task, idx) => {
+    if (groupFilter !== "全部" && (task.group || "日常") !== groupFilter) return;
     const row = document.createElement("div");
     row.className = "task-row" + (task.id === selectedId ? " active" : "");
     row.draggable = !isRunning;
@@ -941,6 +1034,8 @@ function renderTasks() {
     }
     const doneTime = completedMap[task.id] ? ` (${completedMap[task.id]})` : "";
 
+    const grp = task.group || "日常";
+    const schedText = formatNextRun(task);
     row.innerHTML = `
       <span class="drag-handle" title="拖拽调整顺序">⋮⋮</span>
       <label class="switch" title="启用/禁用此任务">
@@ -950,7 +1045,9 @@ function renderTasks() {
       <div class="task-info">
         <div class="task-head">
           <span class="task-name">${idx + 1}. ${task.name}</span>
+          <span class="pill pill-group pill-group-${grp}">${grp}</span>
           <span class="pill pill-${st}">${STATUS_TEXT[st] || st}${st === "skipped_today" ? doneTime : ""}</span>
+          <span class="pill pill-sched">${schedText}</span>
         </div>
         <div class="task-desc" title="${task.description}">${task.description}</div>
       </div>
@@ -993,12 +1090,52 @@ function applyPreset(mode) {
 }
 
 function renderParams() {
+  const schedBox = document.getElementById("schedBox");
   const box = document.getElementById("paramForm");
+  schedBox.innerHTML = "";
   box.innerHTML = "";
   const task = cfg.tasks.find(t => t.id === selectedId);
   if (!task) return;
   document.getElementById("paramTitle").textContent = `参数配置：${task.name}`;
-  document.getElementById("paramSub").textContent = `节点 ID: ${task.id}`;
+  document.getElementById("paramSub").textContent = `${task.group || "日常"} · ${task.id}`;
+
+  // ALAS 调度策略配置区
+  const schedCard = document.createElement("div");
+  schedCard.className = "sched-card";
+  schedCard.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span style="font-weight:600;font-size:12.5px">ALAS 自动循环调度</span>
+      <span style="font-size:12px;color:var(--muted)">下次运行：${formatNextRun(task)}</span>
+    </div>
+    <div class="sched-row">
+      <label class="field">
+        <span class="field-label">循环模式</span>
+        <select id="tSchedMode" ${isRunning ? "disabled" : ""}>
+          <option value="daily" ${task.schedule_mode === "daily" ? "selected" : ""}>每日刷新（次日 04:05）</option>
+          <option value="interval" ${task.schedule_mode === "interval" ? "selected" : ""}>定时间隔循环</option>
+          <option value="manual" ${task.schedule_mode === "manual" ? "selected" : ""}>仅手动执行（不参与循环）</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="field-label">间隔（分钟）</span>
+        <input type="number" id="tSchedInt" min="1" value="${task.interval_minutes || 120}" ${isRunning || task.schedule_mode !== "interval" ? "disabled" : ""} />
+      </label>
+      <button type="button" id="btnTriggerNow" title="将此任务设为立即到期">立即就绪</button>
+    </div>
+  `;
+  schedCard.querySelector("#tSchedMode").onchange = (e) => {
+    task.schedule_mode = e.target.value;
+    markDirty(true);
+    renderParams();
+    renderTasks();
+  };
+  schedCard.querySelector("#tSchedInt").onchange = (e) => {
+    const n = Math.max(1, Math.round(Number(e.target.value) || 60));
+    task.interval_minutes = n;
+    markDirty(true);
+  };
+  schedCard.querySelector("#btnTriggerNow").onclick = () => triggerNow(task.id, task.name);
+  schedBox.appendChild(schedCard);
 
   const entries = Object.entries(task.params || {});
   if (!entries.length) {
@@ -1083,6 +1220,8 @@ function syncGlobal() {
   cfg.controller = document.getElementById("gController").value;
   cfg.window_keyword = document.getElementById("gKeyword").value;
   cfg.adb_address = document.getElementById("gAdb").value;
+  cfg.show_overlay = document.getElementById("gShowOverlay").checked;
+  cfg.overlay_position = document.getElementById("gOverlayPos").value;
   cfg.skip_completed_today = document.getElementById("gSkipToday").checked;
   cfg.dry_run = document.getElementById("gDryRun").checked;
   cfg.debug = document.getElementById("gDebug").checked;
@@ -1114,9 +1253,29 @@ async function startQueue() {
   try {
     await api("/api/run", "POST", cfg);
     markDirty(false);
-    toast("队列已启动");
+    toast("单次队列已启动");
     pollStatus();
   } catch (e) { toast("启动失败: " + e.message); }
+}
+
+async function startLoop() {
+  try {
+    await api("/api/loop/start", "POST", cfg);
+    markDirty(false);
+    toast("ALAS 自动队列循环已开启");
+    pollStatus();
+  } catch (e) { toast("启动自动循环失败: " + e.message); }
+}
+
+async function triggerNow(taskId, taskName) {
+  try {
+    const res = await api("/api/task/trigger-now", "POST", { task_id: taskId });
+    if (res.config) cfg = res.config;
+    taskNextRuns[taskId] = 0;
+    renderTasks();
+    renderParams();
+    toast(`已将「${taskName}」设为立即就绪`);
+  } catch (e) { toast("操作失败: " + e.message); }
 }
 
 async function runSingleTask(taskId, taskName) {
@@ -1218,12 +1377,18 @@ async function pollStatus() {
     const st = await api("/api/status");
     const changedRun = (isRunning !== !!st.running);
     isRunning = !!st.running;
+    isLoopMode = !!st.loop_mode;
+    loopState = st.loop_state || "idle";
+    nextWakeName = st.next_wake_task_name || null;
+    nextWakeAt = st.next_wake_at || null;
     currentTaskId = st.current_task_id || null;
     startedAt = st.started_at || null;
     taskStatuses = st.task_statuses || {};
+    taskNextRuns = st.task_next_runs || {};
     dailyState = st.daily_state || dailyState;
 
     document.getElementById("btnStart").disabled = isRunning;
+    document.getElementById("btnLoop").disabled = isRunning;
     document.getElementById("btnSave").disabled = isRunning;
     document.getElementById("btnReset").disabled = isRunning;
     document.getElementById("btnResetDaily").disabled = isRunning;
@@ -1231,10 +1396,24 @@ async function pollStatus() {
 
     const dot = document.getElementById("stateDot");
     const badge = document.getElementById("runStateBadge");
-    dot.className = "dot" + (isRunning ? (st.stop_requested ? " stopping" : " running") : "");
-    badge.textContent = isRunning ? (st.stop_requested ? "正在停止..." : "运行中") : "空闲待命";
+    if (!isRunning) {
+      dot.className = "dot";
+      badge.textContent = "空闲待命";
+    } else if (st.stop_requested) {
+      dot.className = "dot stopping";
+      badge.textContent = "正在停止...";
+    } else if (isLoopMode && loopState === "waiting") {
+      dot.className = "dot";
+      badge.textContent = "循环待机中";
+    } else {
+      dot.className = "dot running";
+      badge.textContent = isLoopMode ? "自动循环中" : "运行中";
+    }
 
-    if (isRunning && startedAt) {
+    if (isLoopMode && loopState === "waiting" && nextWakeAt) {
+      const rem = Math.max(0, nextWakeAt - Date.now() / 1000);
+      document.getElementById("elapsedText").textContent = "还剩 " + formatElapsed(rem);
+    } else if (isRunning && startedAt) {
       document.getElementById("elapsedText").textContent = formatElapsed(Date.now() / 1000 - startedAt);
     } else if (st.started_at && st.finished_at) {
       document.getElementById("elapsedText").textContent = "上次 " + formatElapsed(st.finished_at - st.started_at);
@@ -1243,9 +1422,13 @@ async function pollStatus() {
     }
 
     const curTask = cfg && currentTaskId ? cfg.tasks.find(t => t.id === currentTaskId) : null;
-    document.getElementById("currentTaskText").textContent = curTask
-      ? `当前：${curTask.name}`
-      : (isRunning ? "正在初始化控制器..." : "点击下方启动按顺序执行");
+    if (curTask) {
+      document.getElementById("currentTaskText").textContent = `当前：${curTask.name}`;
+    } else if (isLoopMode && loopState === "waiting" && nextWakeName) {
+      document.getElementById("currentTaskText").textContent = `下一个：${nextWakeName}`;
+    } else {
+      document.getElementById("currentTaskText").textContent = isRunning ? "正在初始化控制器..." : "点击下方启动或开启自动循环";
+    }
 
     const nextLogs = st.logs || [];
     if (nextLogs.length !== rawLogs.length || nextLogs[nextLogs.length - 1] !== rawLogs[rawLogs.length - 1]) {
