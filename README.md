@@ -78,6 +78,12 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ### 3. 运行示例
 
 ```bash
+# 启动本机图形管理界面（拖拽调整任务顺序、勾选开关、编辑参数与实时日志）
+.venv/bin/maa-ap --gui
+
+# 按 GUI 中保存的任务顺序（user_config.json）无头一键执行队列
+.venv/bin/maa-ap --run-queue
+
 # 查看全部命令行参数
 .venv/bin/maa-ap --help
 
@@ -137,7 +143,8 @@ MaaAP/
 - [x] `HomeDaily` 家园中枢日常收菜（建筑/牧场一键收取、孵化柱领取、餐桌饱食度检测喂饭）
 - [x] `CommissionDaily` 每日委托与体力本自动化
 - [x] 跨平台控制器入口适配（`auto` / `hyprland` / `win32` / `adb` / `mock`）
-- [ ] 家园进图买种子模块（`SeedShop`）与图形界面（GUI）配置面板
+- [x] 本机 Web 图形管理界面（`--gui`）与可视化任务顺序编排、配置持久化（`user_config.json`）与无头队列执行（`--run-queue`）
+- [ ] 家园进图买种子模块（`SeedShop`）
 
 ---
 

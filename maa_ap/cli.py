@@ -12,6 +12,8 @@ from typing import Any
 from maa_ap import __version__
 from maa_ap.app import MaaAPApp
 from maa_ap.controllers import create_controller
+from maa_ap.gui import run_gui_server
+from maa_ap.queue import QueueRunner
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -45,6 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="仅识别并打印计划，不发送真实键鼠输入")
     parser.add_argument("--restore-cursor", action="store_true", help="每次点击后将光标移回原位（Hyprland）")
     parser.add_argument("--debug", action="store_true", help="开启 MaaFramework 调试日志与识别绘图保存")
+
+    gui = parser.add_argument_group("图形界面与任务队列管理")
+    gui.add_argument("--gui", action="store_true", help="启动本机 Web 图形界面（拖拽调整任务顺序、配置参数与实时日志）")
+    gui.add_argument("--port", type=int, default=8765, help="GUI 本机监听端口（默认 8765，仅绑定 127.0.0.1）")
+    gui.add_argument("--no-browser", action="store_true", help="启动 GUI 时不自动打开浏览器")
+    gui.add_argument("--run-queue", action="store_true", help="按配置文件中的任务顺序无头执行所有已启用任务")
+    gui.add_argument("--config", type=Path, default=None, help="自定义任务队列配置文件路径（默认 ./user_config.json）")
 
     mill = parser.add_argument_group("磨坊任务参数（--task MillAuto 时生效）")
     mill.add_argument("--collect-threshold", type=int, default=3, help="完成多少格后触发收菜+补单（默认 3）")
@@ -81,6 +90,32 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.debug)
+
+    if args.gui:
+        runner = QueueRunner(config_path=args.config, resource_dir=args.resource_dir)
+        run_gui_server(runner=runner, port=args.port, open_browser=not args.no_browser)
+        return 0
+
+    if args.run_queue:
+        runner = QueueRunner(config_path=args.config, resource_dir=args.resource_dir)
+        cfg = runner.get_config()
+        if args.controller != "auto":
+            cfg.controller = args.controller
+        if args.dry_run:
+            cfg.dry_run = True
+        if args.debug:
+            cfg.debug = True
+        runner.update_config(cfg.to_dict())
+
+        def _stop_queue(_sig, _frame):
+            logging.getLogger(__name__).info("收到中断信号，正在安全停止队列...")
+            runner.stop()
+
+        signal.signal(signal.SIGINT, _stop_queue)
+        signal.signal(signal.SIGTERM, _stop_queue)
+        runner.start(blocking=True)
+        statuses = runner.get_status()["task_statuses"]
+        return 0 if all(st in ("done", "disabled") for st in statuses.values()) else 1
 
     controller = create_controller(
         kind=args.controller,

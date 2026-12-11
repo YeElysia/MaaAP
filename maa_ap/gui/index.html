@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MaaAP — 任务编排与控制面板</title>
+<style>
+  :root {
+    --bg: #0f141b;
+    --panel: #161d27;
+    --panel-2: #1d2634;
+    --border: #2a3648;
+    --text: #e6edf5;
+    --muted: #8b9bb0;
+    --accent: #4ea1ff;
+    --accent-hover: #3589eb;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(78, 161, 255, 0.15);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    transition: all 0.15s;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #08101c; font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-danger { background: rgba(248, 113, 113, 0.15); border-color: var(--err); color: var(--err); }
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    gap: 14px;
+    padding: 14px;
+    overflow: hidden;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .card-header {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .card-body { padding: 12px; overflow-y: auto; flex: 1; }
+  .task-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .task-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(78, 161, 255, 0.35); }
+  .task-item.dragging { opacity: 0.45; }
+  .drag-handle { color: var(--muted); cursor: grab; font-size: 15px; }
+  .task-meta { flex: 1; min-width: 0; }
+  .task-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .task-desc { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .order-btns { display: flex; gap: 4px; }
+  .order-btns button { padding: 3px 7px; font-size: 12px; }
+  .status-pill {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(139, 155, 176, 0.15);
+    color: var(--muted);
+  }
+  .status-running { background: rgba(78, 161, 255, 0.2); color: var(--accent); }
+  .status-done { background: rgba(52, 211, 153, 0.18); color: var(--ok); }
+  .status-failed { background: rgba(248, 113, 113, 0.2); color: var(--err); }
+  .status-stopped { background: rgba(251, 191, 36, 0.18); color: var(--warn); }
+  .right-col { display: grid; grid-template-rows: auto 1fr; gap: 14px; overflow: hidden; }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .field-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  input[type="text"], input[type="number"], select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 9px;
+    border-radius: 7px;
+    font-size: 13px;
+  }
+  .global-bar {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  pre#logBox {
+    margin: 0;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    color: #cfe0f5;
+  }
+  .toast {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: #1f2b3d;
+    border: 1px solid var(--accent);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    display: none;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    MaaAP 任务编排面板
+    <span class="badge" id="verBadge">v0.1.0</span>
+    <span class="badge" id="runStateBadge">空闲</span>
+  </h1>
+  <div class="toolbar">
+    <button id="btnSave" onclick="saveConfig()">保存配置</button>
+    <button id="btnReset" onclick="resetConfig()">恢复默认顺序</button>
+    <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 按顺序开始执行</button>
+    <button id="btnStop" class="btn-danger" onclick="stopQueue()" disabled>■ 停止</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-header">
+      <span>任务执行队列（支持拖拽或 ↑↓ 调整顺序）</span>
+      <span style="font-size:12px;color:var(--muted)" id="enabledCount">0 已启用</span>
+    </div>
+    <div class="card-body" id="taskList"></div>
+  </section>
+
+  <section class="right-col">
+    <div class="card">
+      <div class="card-header">
+        <span id="paramTitle">全局设置与任务参数</span>
+        <span style="font-size:12px;color:var(--muted)">修改后自动保存到 user_config.json</span>
+      </div>
+      <div class="card-body">
+        <div class="global-bar">
+          <label>控制器：
+            <select id="gController" onchange="syncGlobal()">
+              <option value="auto">auto (自动)</option>
+              <option value="hyprland">hyprland (Linux)</option>
+              <option value="win32">win32 (Windows)</option>
+              <option value="adb">adb (安卓)</option>
+              <option value="mock">mock (离线测试)</option>
+            </select>
+          </label>
+          <label>窗口关键字：
+            <input type="text" id="gKeyword" style="width:130px" onchange="syncGlobal()" />
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="gDryRun" onchange="syncGlobal()" /> 试运行 (Dry-Run)
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="gDebug" onchange="syncGlobal()" /> 调试日志
+          </label>
+        </div>
+        <div id="paramForm" class="form-grid"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <span>实时运行日志</span>
+        <button style="padding:3px 10px;font-size:12px" onclick="clearLogs()">清空日志</button>
+      </div>
+      <div class="card-body" id="logContainer"><pre id="logBox">等待启动任务队列...</pre></div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const PARAM_LABELS = {
+  max_steps: "最大返回步数",
+  claim_mail: "领取邮件",
+  delete_read_mail: "删除已读邮件",
+  claim_shop: "领取商城免费礼盒",
+  claim_active: "领取日常/周常活跃",
+  claim_battle_pass: "领取大月卡奖励",
+  claim_buildings: "建筑一键收取",
+  claim_ranch: "牧场一键收取",
+  submit_orders: "订单看板自动提交",
+  claim_farm: "耕作小屋收获箱",
+  refill_seeds: "种子仓库一键添加",
+  claim_hatch: "孵化柱领取已完成",
+  auto_place_eggs: "孵化柱自动放新蛋",
+  feed_restaurant: "奇波餐桌一键添加",
+  feed_deficit_threshold: "餐桌喂饭饱腹缺口阈值",
+  max_hatch_claims: "单柱最多领取数",
+  max_hatch_stations: "最多处理孵化柱数",
+  category: "委托类别 (daily_material/daily_boss/daily_equipment)",
+  stage_name: "目标关卡名",
+  max_runs: "最多挑战次数",
+  auto_battle: "战斗模式 (auto/f1/rotation)",
+  claim_chest: "通关后领取宝箱（关闭则零体力退出）",
+  categories: "扫描类别（逗号分隔）",
+  max_clears: "最多开荒通关数",
+  collect_threshold: "磨坊收菜触发格数",
+  buffer_sec: "休眠缓冲秒数",
+  qualities: "允许原料星级（逗号分隔）",
+  start_recipe: "起始配方名称",
+  stop_when_empty: "材料耗尽后退出",
+  keep_awake: "防熄屏保活",
+  open_from_hub: "从家园中枢远程打开磨坊"
+};
+
+const STATUS_TEXT = {
+  pending: "待执行",
+  running: "运行中",
+  done: "已完成",
+  failed: "失败",
+  stopped: "已停止",
+  disabled: "未启用"
+};
+
+let cfg = null;
+let selectedId = null;
+let dragIndex = null;
+let taskStatuses = {};
+let isRunning = false;
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = "none"; }, 2000);
+}
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+
+async function loadInitial() {
+  const data = await api("/api/config");
+  document.getElementById("verBadge").textContent = "v" + (data.version || "0.1.0");
+  cfg = data.config;
+  if (!selectedId && cfg.tasks.length) selectedId = cfg.tasks[0].id;
+  renderAll();
+}
+
+function renderAll() {
+  document.getElementById("gController").value = cfg.controller || "auto";
+  document.getElementById("gKeyword").value = cfg.window_keyword || "azurpromilia";
+  document.getElementById("gDryRun").checked = !!cfg.dry_run;
+  document.getElementById("gDebug").checked = !!cfg.debug;
+  renderTasks();
+  renderParams();
+}
+
+function renderTasks() {
+  const list = document.getElementById("taskList");
+  list.innerHTML = "";
+  const enabledNum = cfg.tasks.filter(t => t.enabled).length;
+  document.getElementById("enabledCount").textContent = `${enabledNum} / ${cfg.tasks.length} 已启用`;
+
+  cfg.tasks.forEach((task, idx) => {
+    const div = document.createElement("div");
+    div.className = "task-item" + (task.id === selectedId ? " active" : "");
+    div.draggable = !isRunning;
+    div.ondragstart = () => { dragIndex = idx; div.classList.add("dragging"); };
+    div.ondragend = () => { dragIndex = null; div.classList.remove("dragging"); };
+    div.ondragover = (e) => e.preventDefault();
+    div.ondrop = (e) => {
+      e.preventDefault();
+      if (dragIndex === null || dragIndex === idx || isRunning) return;
+      const [moved] = cfg.tasks.splice(dragIndex, 1);
+      cfg.tasks.splice(idx, 0, moved);
+      renderTasks();
+    };
+    div.onclick = (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "BUTTON") return;
+      selectedId = task.id;
+      renderTasks();
+      renderParams();
+    };
+
+    const st = taskStatuses[task.id] || (task.enabled ? "pending" : "disabled");
+    div.innerHTML = `
+      <span class="drag-handle" title="拖拽排序">⋮⋮</span>
+      <input type="checkbox" ${task.enabled ? "checked" : ""} ${isRunning ? "disabled" : ""} />
+      <div class="task-meta">
+        <div class="task-title">
+          <span>${idx + 1}. ${task.name}</span>
+          <span class="status-pill status-${st}">${STATUS_TEXT[st] || st}</span>
+        </div>
+        <div class="task-desc" title="${task.description}">${task.description}</div>
+      </div>
+      <div class="order-btns">
+        <button title="上移" ${idx === 0 || isRunning ? "disabled" : ""}>↑</button>
+        <button title="下移" ${idx === cfg.tasks.length - 1 || isRunning ? "disabled" : ""}>↓</button>
+      </div>
+    `;
+    const chk = div.querySelector('input[type="checkbox"]');
+    chk.onchange = () => { task.enabled = chk.checked; renderTasks(); };
+    const [btnUp, btnDown] = div.querySelectorAll(".order-btns button");
+    btnUp.onclick = () => moveTask(idx, -1);
+    btnDown.onclick = () => moveTask(idx, 1);
+    list.appendChild(div);
+  });
+}
+
+function moveTask(idx, delta) {
+  const target = idx + delta;
+  if (target < 0 || target >= cfg.tasks.length) return;
+  [cfg.tasks[idx], cfg.tasks[target]] = [cfg.tasks[target], cfg.tasks[idx]];
+  renderTasks();
+}
+
+function renderParams() {
+  const box = document.getElementById("paramForm");
+  box.innerHTML = "";
+  const task = cfg.tasks.find(t => t.id === selectedId);
+  if (!task) return;
+  document.getElementById("paramTitle").textContent = `任务参数：${task.name} (${task.id})`;
+
+  Object.entries(task.params || {}).forEach(([key, val]) => {
+    const label = PARAM_LABELS[key] || key;
+    if (typeof val === "boolean") {
+      const row = document.createElement("label");
+      row.className = "field-row";
+      row.innerHTML = `<input type="checkbox" ${val ? "checked" : ""} ${isRunning ? "disabled" : ""} /><span>${label}</span>`;
+      row.querySelector("input").onchange = (e) => { task.params[key] = e.target.checked; };
+      box.appendChild(row);
+    } else if (typeof val === "number") {
+      const wrap = document.createElement("label");
+      wrap.className = "field";
+      wrap.innerHTML = `<span>${label}</span><input type="number" step="any" value="${val}" ${isRunning ? "disabled" : ""} />`;
+      wrap.querySelector("input").onchange = (e) => {
+        const n = Number(e.target.value);
+        if (!Number.isNaN(n)) task.params[key] = Number.isInteger(val) ? Math.round(n) : n;
+      };
+      box.appendChild(wrap);
+    } else if (Array.isArray(val)) {
+      const wrap = document.createElement("label");
+      wrap.className = "field";
+      wrap.innerHTML = `<span>${label}</span><input type="text" value="${val.join(",")}" ${isRunning ? "disabled" : ""} />`;
+      wrap.querySelector("input").onchange = (e) => {
+        const parts = e.target.value.split(",").map(s => s.trim()).filter(Boolean);
+        task.params[key] = val.every(x => typeof x === "number") ? parts.map(Number).filter(n => !Number.isNaN(n)) : parts;
+      };
+      box.appendChild(wrap);
+    } else {
+      const wrap = document.createElement("label");
+      wrap.className = "field";
+      wrap.innerHTML = `<span>${label}</span><input type="text" value="${val ?? ""}" ${isRunning ? "disabled" : ""} />`;
+      wrap.querySelector("input").onchange = (e) => { task.params[key] = e.target.value; };
+      box.appendChild(wrap);
+    }
+  });
+}
+
+function syncGlobal() {
+  cfg.controller = document.getElementById("gController").value;
+  cfg.window_keyword = document.getElementById("gKeyword").value;
+  cfg.dry_run = document.getElementById("gDryRun").checked;
+  cfg.debug = document.getElementById("gDebug").checked;
+}
+
+async function saveConfig() {
+  try {
+    syncGlobal();
+    const res = await api("/api/config", "POST", cfg);
+    cfg = res.config;
+    toast("配置与任务顺序已保存");
+  } catch (e) { toast("保存失败: " + e.message); }
+}
+
+async function resetConfig() {
+  try {
+    const res = await api("/api/config/reset", "POST", {});
+    cfg = res.config;
+    renderAll();
+    toast("已恢复默认任务顺序");
+  } catch (e) { toast("重置失败: " + e.message); }
+}
+
+async function startQueue() {
+  try {
+    syncGlobal();
+    await api("/api/run", "POST", cfg);
+    toast("已开始按顺序执行队列");
+    pollStatus();
+  } catch (e) { toast("启动失败: " + e.message); }
+}
+
+async function stopQueue() {
+  try {
+    await api("/api/stop", "POST", {});
+    toast("已发送停止信号");
+  } catch (e) { toast("停止失败: " + e.message); }
+}
+
+async function clearLogs() {
+  await api("/api/logs/clear", "POST", {});
+  document.getElementById("logBox").textContent = "";
+}
+
+async function pollStatus() {
+  try {
+    const st = await api("/api/status");
+    const changedRun = (isRunning !== st.running);
+    isRunning = !!st.running;
+    taskStatuses = st.task_statuses || {};
+
+    document.getElementById("btnStart").disabled = isRunning;
+    document.getElementById("btnSave").disabled = isRunning;
+    document.getElementById("btnReset").disabled = isRunning;
+    document.getElementById("btnStop").disabled = !isRunning;
+
+    const badge = document.getElementById("runStateBadge");
+    badge.textContent = isRunning ? (st.stop_requested ? "正在停止..." : "运行中") : "空闲";
+    badge.style.color = isRunning ? "var(--ok)" : "var(--accent)";
+
+    const logBox = document.getElementById("logBox");
+    const container = document.getElementById("logContainer");
+    const newText = (st.logs || []).join("\n") || "等待启动任务队列...";
+    if (logBox.textContent !== newText) {
+      logBox.textContent = newText;
+      container.scrollTop = container.scrollHeight;
+    }
+
+    if (cfg) {
+      renderTasks();
+      if (changedRun) renderParams();
+    }
+  } catch (_) {}
+}
+
+loadInitial().then(() => {
+  pollStatus();
+  setInterval(pollStatus, 1000);
+});
+</script>
+</body>
+</html>
