@@ -55,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     mill.add_argument("--no-keep-awake", action="store_true", help="关闭防熄屏保护")
 
     home = parser.add_argument_group("家园任务参数（--task HomeDaily / DailyRoutine 时生效）")
-    home.add_argument("--feed-restaurant", action="store_true", help="家园日常中启用餐桌自动喂饭")
+    home.add_argument("--no-feed-restaurant", action="store_true", help="家园日常中跳过餐桌自动一键添加")
+    home.add_argument("--no-refill-seeds", action="store_true", help="家园日常中跳过种子仓库一键添加")
 
     comm = parser.add_argument_group("委托任务参数（--task CommissionDaily 时生效）")
     comm.add_argument(
@@ -119,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
         override["DailyClaim"] = {"custom_action_param": {"dry_run": args.dry_run}}
         override["HomeDaily"] = {
             "custom_action_param": {
-                "feed_restaurant": args.feed_restaurant,
+                "feed_restaurant": not args.no_feed_restaurant,
+                "refill_seeds": not args.no_refill_seeds,
                 "dry_run": args.dry_run,
             }
         }

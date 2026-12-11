@@ -47,9 +47,12 @@ NORM_HUB_ORDER_BTN = (0.780, 0.855, 0.825, 0.945)
 NORM_ORDER_CARDS_AREA = (0.30, 0.14, 0.98, 0.90)
 NORM_ORDER_SCROLL_CENTER = (0.64, 0.52)
 
-# 耕作小屋区域
+# 耕作小屋 & 种子仓库区域
 NORM_FARM_EMPTY_HINT = (0.35, 0.88, 0.65, 0.94)
 NORM_FARM_CHEST_BTN = (0.695, 0.855, 0.755, 0.955)
+NORM_FARM_SEED_MANAGE_BTN = (0.795, 0.845, 0.855, 0.955)
+NORM_SEED_WAREHOUSE_GRID = (0.24, 0.35, 0.76, 0.65)
+NORM_SEED_AUTO_ADD_BTN = (0.850, 0.845, 0.918, 0.948)
 
 # 建筑管理 & 孵化柱区域
 NORM_BUILDING_GRID = (0.05, 0.14, 0.82, 0.88)
@@ -65,7 +68,7 @@ NORM_HATCH_EGG_GRID_SLOTS: tuple[tuple[float, float], ...] = (
     (0.372, 0.385),
     (0.438, 0.385),
 )
-NORM_RESTAURANT_FEED_BTN = (0.8375, 0.8667, 0.8630, 0.9157)
+NORM_RESTAURANT_AUTO_ADD_BTN = (0.815, 0.840, 0.885, 0.945)
 
 
 @dataclass
@@ -74,9 +77,10 @@ class HomeDailyConfig:
     claim_ranch: bool = True
     submit_orders: bool = True
     claim_farm: bool = True
+    refill_seeds: bool = True
     claim_hatch: bool = True
     auto_place_eggs: bool = True
-    feed_restaurant: bool = False
+    feed_restaurant: bool = True
     feed_deficit_threshold: int = 100
     max_hatch_claims: int = 4
     max_hatch_stations: int = 3
@@ -92,9 +96,10 @@ class HomeDailyConfig:
             claim_ranch=bool(data.get("claim_ranch", True)),
             submit_orders=bool(data.get("submit_orders", True)),
             claim_farm=bool(data.get("claim_farm", True)),
+            refill_seeds=bool(data.get("refill_seeds", True)),
             claim_hatch=bool(data.get("claim_hatch", True)),
             auto_place_eggs=bool(data.get("auto_place_eggs", True)),
-            feed_restaurant=bool(data.get("feed_restaurant", False)),
+            feed_restaurant=bool(data.get("feed_restaurant", True)),
             feed_deficit_threshold=int(data.get("feed_deficit_threshold", 100)),
             max_hatch_claims=int(data.get("max_hatch_claims", 4)),
             max_hatch_stations=int(data.get("max_hatch_stations", 3)),
@@ -112,12 +117,22 @@ def _is_in_home_hub(img) -> bool:
 
 def open_home_hub(helper: _DailyHelper) -> bool:
     """确保进入「家园中枢」界面，供 HomeDaily 与 MillAuto 复用。"""
-    if _is_in_home_hub(helper.grab()):
+    img = helper.grab()
+    if _is_in_home_hub(img):
         logger.info("[家园中枢] 当前已在家园中枢界面")
         return True
 
-    logger.info("[家园中枢] 尝试按 G 呼出家园中枢")
-    helper.press_key("g", delay=1.0)
+    # 若当前已在 ESC 菜单，直接点击底部「家园中枢」
+    menu_hub = ocr_find_text(img, ("家园中枢",), (0.24, 0.85, 0.36, 0.97), exclude=())
+    if menu_hub:
+        logger.info("[家园中枢] 在菜单中直接点击家园中枢")
+        helper.click(*menu_hub[1], delay=1.1)
+        return True if helper.dry_run else _is_in_home_hub(helper.grab())
+
+    # 先轻点窗口中心激活焦点（避免 Hyprland 下按键发到其他窗口），再按 G
+    logger.info("[家园中枢] 激活游戏焦点并尝试按 G 呼出家园中枢")
+    helper.click(1280, 720, delay=0.25)
+    helper.press_key("g", delay=1.1)
     if helper.dry_run:
         return True
     if _is_in_home_hub(helper.grab()):
@@ -148,7 +163,7 @@ class HomeDailyAction(CustomAction):
         if cfg.submit_orders and not helper.stopping():
             self._submit_orders(helper)
         if cfg.claim_farm and not helper.stopping():
-            self._claim_farm(helper)
+            self._claim_farm(helper, refill_seeds=cfg.refill_seeds)
         if cfg.claim_hatch and not helper.stopping():
             self._process_hatch_stations(
                 helper,
@@ -223,19 +238,36 @@ class HomeDailyAction(CustomAction):
         logger.info("[家园中枢:订单看板] 共提交 %d 笔订单，返回中枢", submitted)
         helper.press_key("esc", delay=0.6)
 
-    def _claim_farm(self, helper: _DailyHelper) -> None:
-        logger.info("[家园中枢:耕作小屋] 检查收获箱")
+    def _claim_farm(self, helper: _DailyHelper, refill_seeds: bool = True) -> None:
+        logger.info("[家园中枢:耕作小屋] 检查收获箱与种子仓库")
         if helper.dry_run:
             return
         helper.click_norm(NORM_HUB_FARM_BTN, helper.grab(), delay=0.9)
         img = helper.grab()
         empty = ocr_find_text(img, ("空空如也", "暂时还没有产物"), NORM_FARM_EMPTY_HINT, exclude=())
         if empty:
-            logger.info("[家园中枢:耕作小屋] 收获箱为空，直接返回中枢")
+            logger.info("[家园中枢:耕作小屋] 收获箱为空")
         else:
             logger.info("[家园中枢:耕作小屋] 检测到产出，点击收获箱收取")
             helper.click_norm(NORM_FARM_CHEST_BTN, img, delay=0.7)
             helper.dismiss_claim_popup(helper.grab())
+
+        if refill_seeds and not helper.stopping():
+            helper.click_norm(NORM_FARM_SEED_MANAGE_BTN, helper.grab(), delay=0.9)
+            seed_img = helper.grab()
+            need_add = ocr_find_text(seed_img, ("待添加",), NORM_SEED_WAREHOUSE_GRID, exclude=())
+            if need_add:
+                add_btn = ocr_find_text(seed_img, ("一键", "添加"), NORM_SEED_AUTO_ADD_BTN, exclude=())
+                if add_btn:
+                    logger.info("[家园中枢:种子仓库] 检测到空位，点击一键添加")
+                    helper.click(*add_btn[1], delay=0.6)
+                else:
+                    logger.info("[家园中枢:种子仓库] 检测到空位，点击默认一键添加按钮")
+                    helper.click_norm(NORM_SEED_AUTO_ADD_BTN, seed_img, delay=0.6)
+            else:
+                logger.info("[家园中枢:种子仓库] 种子仓库已满，无需添种")
+            helper.press_key("esc", delay=0.6)
+
         helper.press_key("esc", delay=0.6)
 
     def _process_hatch_stations(
@@ -322,11 +354,13 @@ class HomeDailyAction(CustomAction):
                 logger.info("[家园中枢:餐桌] 饱食度充足，无需进入餐桌")
                 return
 
-        helper.click_norm(NORM_HUB_RESTAURANT_BTN, img, delay=0.8)
-        for _ in range(5):
-            if helper.stopping():
-                break
-            cur_img = helper.grab()
-            helper.click_norm(NORM_RESTAURANT_FEED_BTN, cur_img, delay=0.45)
-            time.sleep(0.2)
-        helper.press_key("esc", delay=0.5)
+        helper.click_norm(NORM_HUB_RESTAURANT_BTN, img, delay=0.9)
+        rest_img = helper.grab()
+        add_btn = ocr_find_text(rest_img, ("一键", "添加"), NORM_RESTAURANT_AUTO_ADD_BTN, exclude=())
+        if add_btn:
+            logger.info("[家园中枢:餐桌] 点击 %s 补充饱腹值", add_btn[0])
+            helper.click(*add_btn[1], delay=0.6)
+        else:
+            logger.info("[家园中枢:餐桌] 点击右下角一键添加按钮")
+            helper.click_norm(NORM_RESTAURANT_AUTO_ADD_BTN, rest_img, delay=0.6)
+        helper.press_key("esc", delay=0.6)
