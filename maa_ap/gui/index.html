@@ -621,14 +621,18 @@
         </div>
         <span style="font-size:11px;color:var(--muted)" id="elapsedText">--</span>
       </div>
-      <div class="current-task-hint" id="currentTaskText">点击下方启动按顺序执行</div>
-      <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-2);cursor:pointer">
-        <span title="任务到期时不抢键鼠，等你手动切到对应界面再自动接管">无打扰（切屏再跑）</span>
-        <span class="switch"><input type="checkbox" id="qWaitManual" onchange="syncQuickWaitManual()" /><span class="slider"></span></span>
-      </label>
+      <div class="current-task-hint" id="currentTaskText">点击「启动」：每日一次领邮件/礼包/买种子，其余静默待切窗</div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <span style="font-size:11px;color:var(--muted)">守护模式（运行中可实时切换）</span>
+        <div id="modeSeg" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">
+          <button type="button" class="log-btn active" data-mode="takeover" title="每日自动一次领邮件/礼包/买种子，其余静默，手动打开对应窗口后接管" onclick="switchRuntimeMode('takeover')">切窗接管</button>
+          <button type="button" class="log-btn" data-mode="notify_only" title="全程 0 键鼠操作，仅在悬浮窗计时与到期提醒；手动进出界面或点 ✓ 自动重置计时" onclick="switchRuntimeMode('notify_only')">仅提示</button>
+          <button type="button" class="log-btn" data-mode="auto" title="无需等待手动切窗，任务一到期直接自动执行" onclick="switchRuntimeMode('auto')">全自动</button>
+        </div>
+      </div>
       <div class="ctrl-actions">
-        <button id="btnStart" class="btn-primary" onclick="startQueue()">▶ 单次运行</button>
-        <button id="btnLoop" class="btn-primary" style="background:var(--ok);border-color:var(--ok)" onclick="startLoop()">⟳ 自动循环</button>
+        <button id="btnLoop" class="btn-primary" style="background:var(--ok);border-color:var(--ok)" title="启动循环守护（按上方所选守护模式运行）" onclick="startLoop()">▶ 启动</button>
+        <button id="btnStart" title="不进入循环，立即按顺序强跑一轮" onclick="startQueue()">⚡ 强跑一轮</button>
       </div>
       <button id="btnStop" class="btn-danger" style="width:100%" onclick="stopQueue()" disabled>■ 停止运行</button>
     </div>
@@ -766,9 +770,13 @@
             </div>
             <div class="panel-body">
               <div class="form-grid">
-                <label class="field-toggle">
-                  <span>无打扰模式（仅计时，检测到手动切至对应界面再运行）</span>
-                  <span class="switch"><input type="checkbox" id="gWaitManual" onchange="syncGlobal()" /><span class="slider"></span></span>
+                <label class="field">
+                  <span class="field-label">循环守护交互模式</span>
+                  <select id="gRuntimeMode" onchange="switchRuntimeMode(this.value)">
+                    <option value="takeover">切窗自动接管（推荐：每日一次自动项 + 其余打开对应窗口自动接管）</option>
+                    <option value="notify_only">仅提示模式（全程 0 键鼠输入，仅在悬浮窗计时与到期提醒）</option>
+                    <option value="auto">全自动循环（无需等待切窗，到期立即自动执行）</option>
+                  </select>
                 </label>
                 <label class="field-toggle">
                   <span>游戏画面空白处显示悬浮提示窗（OSD）</span>
@@ -960,14 +968,26 @@ async function loadInitial() {
   renderAll();
 }
 
+function getCfgMode(c) {
+  if (c && c.notify_only) return "notify_only";
+  return (c && c.wait_for_manual_ui === false) ? "auto" : "takeover";
+}
+
+function renderModeControls(mode) {
+  const sel = document.getElementById("gRuntimeMode");
+  if (sel) sel.value = mode;
+  document.querySelectorAll("#modeSeg button[data-mode]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  });
+}
+
 function renderAll() {
   document.getElementById("gController").value = cfg.controller || "auto";
   document.getElementById("gKeyword").value = cfg.window_keyword || "azurpromilia";
   document.getElementById("gAdb").value = cfg.adb_address || "";
   document.getElementById("gShowOverlay").checked = cfg.show_overlay !== false;
   document.getElementById("gOverlayPos").value = cfg.overlay_position || "top_center";
-  document.getElementById("gWaitManual").checked = !!cfg.wait_for_manual_ui;
-  document.getElementById("qWaitManual").checked = !!cfg.wait_for_manual_ui;
+  renderModeControls(getCfgMode(cfg));
   document.getElementById("gSkipToday").checked = cfg.skip_completed_today !== false;
   document.getElementById("gDryRun").checked = !!cfg.dry_run;
   document.getElementById("gDebug").checked = !!cfg.debug;
@@ -1062,6 +1082,7 @@ function renderTasks() {
         <div class="task-desc" title="${task.description}">${task.description}</div>
       </div>
       <div class="row-actions">
+        <button class="btn-mark-done" title="记为本轮已完成并进入下一周期（仅提示模式下可随时手动核销）">✓</button>
         <button class="btn-run-one" title="立即单独运行此任务" ${isRunning ? "disabled" : ""}>▶</button>
         <button class="btn-up" title="上移" ${idx === 0 || isRunning ? "disabled" : ""}>↑</button>
         <button class="btn-down" title="下移" ${idx === cfg.tasks.length - 1 || isRunning ? "disabled" : ""}>↓</button>
@@ -1073,6 +1094,7 @@ function renderTasks() {
       markDirty(true);
       renderTasks();
     };
+    row.querySelector(".btn-mark-done").onclick = () => markTaskDone(task.id, task.name);
     row.querySelector(".btn-run-one").onclick = () => runSingleTask(task.id, task.name);
     row.querySelector(".btn-up").onclick = () => moveTask(idx, -1);
     row.querySelector(".btn-down").onclick = () => moveTask(idx, 1);
@@ -1226,19 +1248,48 @@ function renderParams() {
   });
 }
 
-function syncQuickWaitManual() {
-  const checked = document.getElementById("qWaitManual").checked;
-  cfg.wait_for_manual_ui = checked;
-  document.getElementById("gWaitManual").checked = checked;
-  markDirty(true);
+async function switchRuntimeMode(mode) {
+  if (!cfg) return;
+  cfg.notify_only = (mode === "notify_only");
+  cfg.wait_for_manual_ui = (mode !== "auto");
+  renderModeControls(mode);
+  try {
+    const res = await api("/api/mode", "POST", { mode });
+    if (res.config) {
+      cfg.notify_only = res.config.notify_only;
+      cfg.wait_for_manual_ui = res.config.wait_for_manual_ui;
+    }
+    const labels = {
+      takeover: "切窗自动接管",
+      notify_only: "仅提示模式（全程 0 键鼠输入）",
+      auto: "全自动循环",
+    };
+    toast(`守护模式已切换为：${labels[mode] || mode}`);
+    pollStatus();
+  } catch (e) {
+    toast("切换守护模式失败: " + e.message);
+  }
+}
+
+async function markTaskDone(taskId, taskName) {
+  try {
+    const res = await api("/api/task/mark-done", "POST", { task_id: taskId });
+    if (res.config) cfg = res.config;
+    toast(`已确认「${taskName}」完成，进入下一轮计时`);
+    pollStatus();
+  } catch (e) {
+    toast("操作失败: " + e.message);
+  }
 }
 
 function syncGlobal() {
   cfg.controller = document.getElementById("gController").value;
   cfg.window_keyword = document.getElementById("gKeyword").value;
   cfg.adb_address = document.getElementById("gAdb").value;
-  cfg.wait_for_manual_ui = document.getElementById("gWaitManual").checked;
-  document.getElementById("qWaitManual").checked = cfg.wait_for_manual_ui;
+  const mode = document.getElementById("gRuntimeMode").value;
+  cfg.notify_only = (mode === "notify_only");
+  cfg.wait_for_manual_ui = (mode !== "auto");
+  renderModeControls(mode);
   cfg.show_overlay = document.getElementById("gShowOverlay").checked;
   cfg.overlay_position = document.getElementById("gOverlayPos").value;
   cfg.skip_completed_today = document.getElementById("gSkipToday").checked;
@@ -1413,6 +1464,11 @@ async function pollStatus() {
     document.getElementById("btnResetDaily").disabled = isRunning;
     document.getElementById("btnStop").disabled = !isRunning;
 
+    if (st.runtime_mode && cfg) {
+      cfg.notify_only = !!st.notify_only;
+      renderModeControls(st.runtime_mode);
+    }
+
     const readyWait = st.ready_wait_tasks || [];
     const dot = document.getElementById("stateDot");
     const badge = document.getElementById("runStateBadge");
@@ -1422,18 +1478,24 @@ async function pollStatus() {
     } else if (st.stop_requested) {
       dot.className = "dot stopping";
       badge.textContent = "正在停止...";
+    } else if (isLoopMode && loopState === "notify_wait") {
+      dot.className = "dot stopping";
+      badge.textContent = `仅提示 (${readyWait.length} 项到期)`;
     } else if (isLoopMode && loopState === "ready_wait") {
       dot.className = "dot stopping";
-      badge.textContent = `待切屏 (${readyWait.length} 项)`;
+      badge.textContent = `静默待切窗 (${readyWait.length} 项)`;
+    } else if (isLoopMode && loopState === "completed") {
+      dot.className = "dot running";
+      badge.textContent = "任务完成 · 转入静默";
     } else if (isLoopMode && loopState === "waiting") {
       dot.className = "dot";
-      badge.textContent = "循环待机中";
+      badge.textContent = st.notify_only ? "仅提示 · 待机中" : "静默待机中";
     } else {
       dot.className = "dot running";
-      badge.textContent = isLoopMode ? "自动循环中" : "运行中";
+      badge.textContent = isLoopMode ? "接管执行中" : "运行中";
     }
 
-    if (isLoopMode && loopState === "ready_wait") {
+    if (isLoopMode && (loopState === "ready_wait" || loopState === "notify_wait")) {
       document.getElementById("elapsedText").textContent = "已到期";
     } else if (isLoopMode && loopState === "waiting" && nextWakeAt) {
       const rem = Math.max(0, nextWakeAt - Date.now() / 1000);
@@ -1448,13 +1510,17 @@ async function pollStatus() {
 
     const curTask = cfg && currentTaskId ? cfg.tasks.find(t => t.id === currentTaskId) : null;
     if (curTask) {
-      document.getElementById("currentTaskText").textContent = `当前：${curTask.name}`;
+      document.getElementById("currentTaskText").textContent = `已接管执行：${curTask.name}`;
+    } else if (isLoopMode && loopState === "notify_wait" && readyWait.length) {
+      document.getElementById("currentTaskText").textContent = `仅提示不操作 · 待处理：${readyWait.map(x => x.name).slice(0, 2).join("、")}`;
     } else if (isLoopMode && loopState === "ready_wait" && readyWait.length) {
-      document.getElementById("currentTaskText").textContent = `切至「${readyWait[0].ui_hint}」运行：${readyWait[0].name}`;
+      document.getElementById("currentTaskText").textContent = `打开「${readyWait[0].ui_hint}」自动接管：${readyWait[0].name}`;
+    } else if (isLoopMode && loopState === "completed") {
+      document.getElementById("currentTaskText").textContent = "动作已完成，正在重新进入静默状态...";
     } else if (isLoopMode && loopState === "waiting" && nextWakeName) {
-      document.getElementById("currentTaskText").textContent = `下一个：${nextWakeName}`;
+      document.getElementById("currentTaskText").textContent = `静默待机 · 下一个：${nextWakeName}`;
     } else {
-      document.getElementById("currentTaskText").textContent = isRunning ? "正在初始化控制器..." : "点击下方启动或开启自动循环";
+      document.getElementById("currentTaskText").textContent = isRunning ? "正在初始化控制器..." : "点击「启动」：每日一次领邮件/礼包/买种子，其余静默待切窗";
     }
 
     const nextLogs = st.logs || [];

@@ -24,7 +24,11 @@ from maa.custom_action import CustomAction
 
 from maa_ap.controllers.hyprland_uinput import get_hyprland_cursor_pos
 from maa_ap.tasks.daily import _DailyHelper, ocr_find_text
-from maa_ap.tasks.home import NORM_BUILDING_GRID, NORM_HUB_BUILDING_MANAGE_BTN, open_home_hub
+from maa_ap.tasks.home import (
+    NORM_BUILDING_GRID,
+    NORM_HUB_BUILDING_MANAGE_BTN,
+    open_home_hub,
+)
 from maa_ap.vision.fast import match_template
 from maa_ap.vision.ocr import (
     fmt_duration,
@@ -91,7 +95,9 @@ ROI_POPUP_USE = (1730, 940, 1960, 1060)
 MATCH_THRESHOLD = 0.80
 
 
-def _match_score(img: np.ndarray, roi: tuple[int, int, int, int], tpl: np.ndarray) -> float:
+def _match_score(
+    img: np.ndarray, roi: tuple[int, int, int, int], tpl: np.ndarray
+) -> float:
     x1, y1, x2, y2 = roi
     patch = img[y1:y2, x1:x2]
     res = cv2.matchTemplate(patch, tpl, cv2.TM_CCOEFF_NORMED)
@@ -110,6 +116,9 @@ class MillConfig:
     open_from_hub: bool = True
     dry_run: bool = False
     max_cycles: int = 0  # 0 表示无限循环直到外部停止或耗尽退出
+    single_pass: bool = (
+        False  # 循环守护模式下单轮收菜补满后记录真实剩余秒数并立即退回静默
+    )
 
     @classmethod
     def from_json(cls, raw: str) -> "MillConfig":
@@ -130,7 +139,143 @@ class MillConfig:
             open_from_hub=bool(data.get("open_from_hub", True)),
             dry_run=bool(data.get("dry_run", False)),
             max_cycles=int(data.get("max_cycles", 0)),
+            single_pass=bool(data.get("single_pass", False)),
         )
+
+
+_LAST_MILL_ESTIMATE: dict[str, object] | None = None
+_CACHED_MILL_TEMPLATES: dict[str, np.ndarray] | None = None
+
+
+def get_last_mill_estimate() -> dict[str, object] | None:
+    """获取最近一次磨坊运行或界面退出时测得的真实槽位剩余倒计时快照。"""
+    return dict(_LAST_MILL_ESTIMATE) if _LAST_MILL_ESTIMATE is not None else None
+
+
+def _get_mill_templates_default() -> dict[str, np.ndarray]:
+    global _CACHED_MILL_TEMPLATES
+    if _CACHED_MILL_TEMPLATES is None:
+        tpl_dir = (
+            Path(__file__).resolve().parent.parent.parent
+            / "assets"
+            / "resource"
+            / "base"
+            / "image"
+            / "mill"
+        )
+        loaded: dict[str, np.ndarray] = {}
+        for name in ("idle_slot", "done_slot", "max_btn", "popup_use"):
+            im = cv2.imread(str(tpl_dir / f"{name}.png"))
+            if im is None:
+                raise RuntimeError(f"缺少磨坊模板: {tpl_dir / name}.png")
+            loaded[name] = im
+        _CACHED_MILL_TEMPLATES = loaded
+    return _CACHED_MILL_TEMPLATES
+
+
+def inspect_mill_countdown(
+    img: np.ndarray,
+    collect_threshold: int = 3,
+    buffer_sec: float = 2.0,
+) -> tuple[float | None, list[str], list[str]]:
+    """只读解析一帧磨坊界面的 4 槽状态与距离达到收菜阈值的真实剩余秒数。
+
+    若画面不在磨坊界面或 4 槽无正在研磨的条目，sleep_sec 返回 None。
+    """
+    global _LAST_MILL_ESTIMATE
+    if img is None or img.size == 0:
+        return None, [], []
+    work = (
+        img
+        if img.shape[:2] == (1440, 2560)
+        else cv2.resize(img, (2560, 1440), interpolation=cv2.INTER_AREA)
+    )
+    tpls = _get_mill_templates_default()
+
+    is_mill = (
+        match_template(
+            work, "mill_header_label", (0.03, 0.13, 0.12, 0.21), threshold=0.76
+        )
+        is not None
+        or _match_score(work, ROI_MAX_BTN, tpls["max_btn"]) >= MATCH_THRESHOLD
+        or any(
+            _match_score(work, roi, tpls["idle_slot"]) >= MATCH_THRESHOLD
+            for roi in SLOT_ROIS
+        )
+        or any(
+            _match_score(work, roi, tpls["done_slot"]) >= MATCH_THRESHOLD
+            for roi in SLOT_ROIS
+        )
+    )
+    if not is_mill:
+        return None, [], []
+
+    states: list[str] = []
+    for roi in SLOT_ROIS:
+        if _match_score(work, roi, tpls["done_slot"]) >= MATCH_THRESHOLD:
+            states.append("done")
+        elif _match_score(work, roi, tpls["idle_slot"]) >= MATCH_THRESHOLD:
+            states.append("idle")
+        else:
+            states.append("active")
+
+    sec_per_item = 1.0
+    dur_val = None
+    for t in ocr_roi_texts(work, ROI_DURATION):
+        dur_val = parse_chinese_duration(t)
+        if dur_val is not None:
+            break
+    qty_val = None
+    for t in ocr_roi_texts(work, ROI_QTY):
+        m = re.search(r"\d+", t)
+        if m:
+            qty_val = int(m.group(0))
+            break
+    if dur_val and qty_val and qty_val > 0:
+        sec_per_item = dur_val / qty_val
+
+    active_indices = [i for i, st in enumerate(states) if st == "active"]
+    done_cnt = states.count("done")
+    if not active_indices:
+        logger.info("[磨坊动态计时] 当前 4 槽状态=%s（无研磨中槽位）", states)
+        return None, states, []
+
+    need_more_done = (
+        max(1, collect_threshold - done_cnt) if done_cnt < collect_threshold else 1
+    )
+    target_active = active_indices[: min(need_more_done, len(active_indices))]
+    total_sec = 0.0
+    details: list[str] = []
+    for idx in target_active:
+        prog = None
+        slot_dur = None
+        for t in ocr_roi_texts(work, SLOT_TEXT_ROIS[idx]):
+            if "/" in t:
+                p = parse_slot_progress(t)
+                if p:
+                    prog = p
+                continue
+            d = parse_chinese_duration(t)
+            if d is not None:
+                slot_dur = d
+        if slot_dur is not None:
+            rem = float(slot_dur)
+        elif prog is not None:
+            rem = max(1.0, (prog[1] - prog[0]) * sec_per_item)
+        else:
+            rem = 60.0 * sec_per_item
+        total_sec += rem
+        details.append(f"槽{idx + 1}:{fmt_duration(rem)}")
+
+    sleep_sec = max(5.0, total_sec + buffer_sec)
+    _LAST_MILL_ESTIMATE = {
+        "ts": time.time(),
+        "sleep_sec": sleep_sec,
+        "details": details,
+        "states": states,
+        "exhausted": False,
+    }
+    return sleep_sec, states, details
 
 
 class MillAutoAction(CustomAction):
@@ -154,7 +299,9 @@ class MillAutoAction(CustomAction):
             self._templates = loaded
         return self._templates
 
-    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+    def run(
+        self, context: Context, argv: CustomAction.RunArg
+    ) -> CustomAction.RunResult:
         cfg = MillConfig.from_json(argv.custom_action_param)
         templates = self._load_templates()
         runner = _MillSession(context=context, cfg=cfg, templates=templates)
@@ -163,7 +310,9 @@ class MillAutoAction(CustomAction):
 
 
 class _MillSession:
-    def __init__(self, context: Context, cfg: MillConfig, templates: dict[str, np.ndarray]):
+    def __init__(
+        self, context: Context, cfg: MillConfig, templates: dict[str, np.ndarray]
+    ):
         self.context = context
         self.controller = context.tasker.controller
         self.cfg = cfg
@@ -174,7 +323,9 @@ class _MillSession:
 
         names = [r[0] for r in RECIPES]
         if cfg.start_recipe not in names:
-            raise ValueError(f"无效起始配方: {cfg.start_recipe}（可选: {', '.join(names)}）")
+            raise ValueError(
+                f"无效起始配方: {cfg.start_recipe}（可选: {', '.join(names)}）"
+            )
         self.recipe_idx = names.index(cfg.start_recipe)
         self.current_selected_recipe: int | None = None
         self.quality_idx = 0
@@ -239,7 +390,11 @@ class _MillSession:
             rem = end - now
             if rem <= 0:
                 break
-            if self.cfg.keep_awake and not self.cfg.dry_run and (now - last_ping) >= 240.0:
+            if (
+                self.cfg.keep_awake
+                and not self.cfg.dry_run
+                and (now - last_ping) >= 240.0
+            ):
                 cur_pos = get_hyprland_cursor_pos()
                 if cur_pos == last_pos and hasattr(self.controller, "ping_keep_awake"):
                     self.controller.ping_keep_awake()
@@ -257,7 +412,9 @@ class _MillSession:
 
         for scroll_pass in range(2):
             # 优先 1ms 石磨本体图标匹配（即使底部「磨坊」文字被「待收取」横幅盖住也能精准命中）
-            icon_hit = match_template(img, "building_mill_icon", NORM_BUILDING_GRID, threshold=0.72)
+            icon_hit = match_template(
+                img, "building_mill_icon", NORM_BUILDING_GRID, threshold=0.72
+            )
             if icon_hit:
                 logger.info(
                     "[磨坊] 图标模板命中磨坊建筑 (score=%.2f) @ %s，点击进入",
@@ -269,13 +426,19 @@ class _MillSession:
 
             ocr_hit = ocr_find_text(img, ("磨坊",), NORM_BUILDING_GRID, exclude=())
             if ocr_hit:
-                logger.info("[磨坊] OCR 命中「磨坊」卡片 (%d, %d)，点击进入", ocr_hit[1][0], ocr_hit[1][1] - 40)
+                logger.info(
+                    "[磨坊] OCR 命中「磨坊」卡片 (%d, %d)，点击进入",
+                    ocr_hit[1][0],
+                    ocr_hit[1][1] - 40,
+                )
                 helper.click(ocr_hit[1][0], ocr_hit[1][1] - 40, delay=1.0)
                 return self._is_mill_screen(self._grab())
 
             if scroll_pass == 0:
                 h, w = img.shape[:2]
-                helper.controller.post_swipe(int(0.45 * w), int(0.70 * h), int(0.45 * w), int(0.30 * h), 350).wait()
+                helper.controller.post_swipe(
+                    int(0.45 * w), int(0.70 * h), int(0.45 * w), int(0.30 * h), 350
+                ).wait()
                 time.sleep(0.5)
                 img = helper.grab()
 
@@ -300,7 +463,9 @@ class _MillSession:
                 states.append("active")
         return states
 
-    def _read_right_duration_and_qty(self, img: np.ndarray) -> tuple[int | None, int | None]:
+    def _read_right_duration_and_qty(
+        self, img: np.ndarray
+    ) -> tuple[int | None, int | None]:
         dur = None
         for t in ocr_roi_texts(img, ROI_DURATION):
             dur = parse_chinese_duration(t)
@@ -323,7 +488,9 @@ class _MillSession:
                 return parsed
         return None
 
-    def _estimate_slot_remaining(self, img: np.ndarray, slot_idx: int, state: str) -> float:
+    def _estimate_slot_remaining(
+        self, img: np.ndarray, slot_idx: int, state: str
+    ) -> float:
         if state in ("done", "idle"):
             return 0.0
         prog = None
@@ -346,7 +513,9 @@ class _MillSession:
             return max(0, prog[1] - prog[0]) * self.sec_per_item
         return 100.0 * self.sec_per_item
 
-    def _calc_wait_until_collect(self, img: np.ndarray, states: list[str]) -> tuple[float, list[str]]:
+    def _calc_wait_until_collect(
+        self, img: np.ndarray, states: list[str]
+    ) -> tuple[float, list[str]]:
         active_indices = [i for i, st in enumerate(states) if st == "active"]
         done_cnt = states.count("done")
         need_more_done = max(0, self.cfg.collect_threshold - done_cnt)
@@ -374,12 +543,16 @@ class _MillSession:
 
             target_idx = done_indices[0]
             done_before = len(done_indices)
-            logger.info("磨坊收菜: 点击槽位 %d（当前已完成 %d 格）", target_idx + 1, done_before)
+            logger.info(
+                "磨坊收菜: 点击槽位 %d（当前已完成 %d 格）", target_idx + 1, done_before
+            )
             self._click(SLOT_COLLECT_PTS[target_idx], delay_after=0.45)
             clicks += 1
 
             img_after = self._grab()
-            if not self._is_mill_screen(img_after) and not self._is_popup_open(img_after):
+            if not self._is_mill_screen(img_after) and not self._is_popup_open(
+                img_after
+            ):
                 self._click(BLANK_DISMISS_PT, delay_after=0.30)
                 img_after = self._grab()
 
@@ -420,7 +593,11 @@ class _MillSession:
 
         stocks = self._read_popup_stocks(popup_img)
         chosen_star = next(
-            (s for s in self.cfg.qualities if stocks.get(s) is not None and stocks[s] >= min_needed),
+            (
+                s
+                for s in self.cfg.qualities
+                if stocks.get(s) is not None and stocks[s] >= min_needed
+            ),
             None,
         )
         if chosen_star is None:
@@ -475,7 +652,9 @@ class _MillSession:
 
             status, idle_after, dur, qty, stock = self._try_produce_once(idle_before)
             if status == "ok":
-                cur_star = self.cfg.qualities[min(self.quality_idx, len(self.cfg.qualities) - 1)]
+                cur_star = self.cfg.qualities[
+                    min(self.quality_idx, len(self.cfg.qualities) - 1)
+                ]
                 logger.info(
                     "[入队成功] %s(%d星) x%s | 预计 %s | 剩余空位: %d",
                     r_name,
@@ -491,7 +670,9 @@ class _MillSession:
                 chosen = self._select_available_quality_in_popup(min_unit)
                 if chosen is not None:
                     self.quality_idx = self.cfg.qualities.index(chosen)
-                    status2, idle_after2, dur2, qty2, _ = self._try_produce_once(idle_before)
+                    status2, idle_after2, dur2, qty2, _ = self._try_produce_once(
+                        idle_before
+                    )
                     if status2 == "ok":
                         logger.info(
                             "[入队成功] %s(%d星) x%s | 预计 %s | 剩余空位: %d",
@@ -557,6 +738,11 @@ class _MillSession:
                         return True
                     if self.cfg.open_from_hub and self._try_open_mill_from_hub():
                         continue
+                    if self.cfg.single_pass:
+                        logger.warning(
+                            "单轮接管模式下未能在当前界面打开磨坊，交回外层循环稍后重试"
+                        )
+                        return False
                     if not self._paused_logged:
                         logger.info("当前不在磨坊界面，每 5 秒检测一次...")
                         self._paused_logged = True
@@ -573,7 +759,14 @@ class _MillSession:
                 idle_cnt = states.count("idle")
                 active_cnt = states.count("active")
 
-                need_collect = (done_cnt >= self.cfg.collect_threshold) or (done_cnt > 0 and active_cnt == 0)
+                need_collect = (
+                    (done_cnt > 0)
+                    if self.cfg.single_pass
+                    else (
+                        (done_cnt >= self.cfg.collect_threshold)
+                        or (done_cnt > 0 and active_cnt == 0)
+                    )
+                )
                 need_fill = idle_cnt > 0
 
                 if self.cfg.dry_run:
@@ -586,11 +779,12 @@ class _MillSession:
                     )
                     return True
 
+                exhausted = False
                 if need_collect or need_fill:
                     if need_collect:
                         self._collect_all_done()
                     _, exhausted = self._fill_all_idle_slots()
-                    if exhausted:
+                    if exhausted and not self.cfg.single_pass:
                         logger.info("所有配方及允许品质均已磨完")
                         if self.cfg.stop_when_empty:
                             return True
@@ -600,8 +794,31 @@ class _MillSession:
                     states = self._inspect_slots(img)
 
                 wait_sec, details = self._calc_wait_until_collect(img, states)
-                sleep_sec = max(2.0, wait_sec + self.cfg.buffer_sec)
-                wake_time = time.strftime("%H:%M:%S", time.localtime(time.time() + sleep_sec))
+                sleep_sec = max(5.0, wait_sec + self.cfg.buffer_sec)
+
+                if self.cfg.single_pass:
+                    global _LAST_MILL_ESTIMATE
+                    has_active = "active" in states
+                    _LAST_MILL_ESTIMATE = {
+                        "ts": time.time(),
+                        "sleep_sec": sleep_sec if has_active else None,
+                        "details": details,
+                        "states": states,
+                        "exhausted": exhausted and not has_active,
+                    }
+                    logger.info(
+                        "磨坊单轮收补完成 | 预计 %s 后可收 | 队列: [%s]，退回主界面并恢复静默",
+                        fmt_duration(sleep_sec) if has_active else "原料已耗尽",
+                        ", ".join(details),
+                    )
+                    _DailyHelper(
+                        self.context, dry_run=self.cfg.dry_run
+                    ).ensure_main_screen()
+                    return True
+
+                wake_time = time.strftime(
+                    "%H:%M:%S", time.localtime(time.time() + sleep_sec)
+                )
                 logger.info(
                     "静默休眠 %s（唤醒时间 %s）| 队列: [%s]",
                     fmt_duration(sleep_sec),

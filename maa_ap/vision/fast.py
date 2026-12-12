@@ -29,14 +29,22 @@ def norm_to_rect(
 
 
 def ui_template_dir() -> Path:
-    return Path(__file__).resolve().parent.parent.parent / "assets" / "resource" / "base" / "image" / "ui"
+    return (
+        Path(__file__).resolve().parent.parent.parent
+        / "assets"
+        / "resource"
+        / "base"
+        / "image"
+        / "ui"
+    )
 
 
 @lru_cache(maxsize=64)
 def load_ui_template(name: str) -> np.ndarray | None:
-    """按文件名（可省略 .png）懒加载并缓存 UI 局部模板。"""
+    """按文件名（可省略 .png，支持 'mill/idle_slot' 子目录）懒加载并缓存局部模板。"""
     filename = name if name.endswith(".png") else f"{name}.png"
-    path = ui_template_dir() / filename
+    ui_dir = ui_template_dir()
+    path = (ui_dir.parent / filename) if "/" in filename else (ui_dir / filename)
     if not path.exists():
         return None
     return cv2.imread(str(path), cv2.IMREAD_COLOR)
@@ -89,6 +97,48 @@ def is_gold_button(
     return hsv_ratio(img, norm_box, (15, 60, 185), (38, 255, 255)) >= min_ratio
 
 
+def find_gold_button(
+    img: np.ndarray,
+    norm_box: tuple[float, float, float, float],
+    min_fill_ratio: float = 0.45,
+) -> tuple[float, tuple[int, int]] | None:
+    """在较大搜索 ROI 内通过连通域定位金底胶囊按钮，返回 (按钮自身外接框填充率, 全图中心坐标)。
+
+    解决搜索框大于按钮本体时整体 HSV 占比被背景稀释、以及点击搜索框中心偏离真实按钮的问题；
+    同时通过宽高比例过滤金色细边框/小图标，并物理免疫黑灰底付费或已领取按钮。
+    """
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = norm_to_rect(img, norm_box)
+    patch = img[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([15, 60, 185]), np.array([38, 255, 255]))
+    num, _labels, stats, _centroids = cv2.connectedComponentsWithStats(mask)
+
+    min_bw = max(24, int(round(w * 0.065)))
+    max_bw = max(min_bw + 1, int(round(w * 0.28)))
+    min_bh = max(10, int(round(h * 0.024)))
+    max_bh = max(min_bh + 1, int(round(h * 0.09)))
+
+    best_area = 0
+    best_hit: tuple[float, tuple[int, int]] | None = None
+    for i in range(1, num):
+        bx, by, bw, bh, area = stats[i]
+        if not (min_bw <= bw <= max_bw and min_bh <= bh <= max_bh):
+            continue
+        aspect = bw / max(1, bh)
+        if not (2.0 <= aspect <= 8.0):
+            continue
+        fill = float(area) / float(max(1, bw * bh))
+        if fill < min_fill_ratio:
+            continue
+        if int(area) > best_area:
+            best_area = int(area)
+            cx = int(x1 + bx + bw // 2)
+            cy = int(y1 + by + bh // 2)
+            best_hit = (fill, (cx, cy))
+    return best_hit
+
+
 def find_red_badges(
     img: np.ndarray,
     norm_box: tuple[float, float, float, float],
@@ -107,14 +157,20 @@ def find_red_badges(
     hits: list[tuple[int, int]] = []
     for i in range(1, num):
         _bx, _by, bw, bh, area = stats[i]
-        if min_dim <= bw <= max_dim and min_dim <= bh <= max_dim and area >= min_dim * min_dim * 0.4:
+        if (
+            min_dim <= bw <= max_dim
+            and min_dim <= bh <= max_dim
+            and area >= min_dim * min_dim * 0.4
+        ):
             if 0.55 <= (bw / max(1, bh)) <= 1.75:
                 hits.append((int(x1 + centroids[i][0]), int(y1 + centroids[i][1])))
     hits.sort(key=lambda pt: pt[0])
     return hits
 
 
-def perceptual_hash(img: np.ndarray, norm_box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)) -> int:
+def perceptual_hash(
+    img: np.ndarray, norm_box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+) -> int:
     """计算区域 64-bit 差值感知哈希（dHash），用于毫秒级判断画面是否静止或滚动到底。"""
     x1, y1, x2, y2 = norm_to_rect(img, norm_box)
     gray = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
@@ -165,7 +221,10 @@ def wait_ui_stable(
             time.sleep(interval_sec)
             continue
         cur_hash = perceptual_hash(latest, norm_box)
-        if last_hash is not None and hamming_distance(last_hash, cur_hash) <= max_hamming:
+        if (
+            last_hash is not None
+            and hamming_distance(last_hash, cur_hash) <= max_hamming
+        ):
             stable_count += 1
             if stable_count >= required_stable_frames:
                 return latest

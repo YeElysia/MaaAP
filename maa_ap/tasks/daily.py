@@ -18,8 +18,9 @@ from maa.custom_action import CustomAction
 
 from maa_ap.controllers.hyprland_uinput import KEY_NAME_TO_EVDEV
 from maa_ap.vision.fast import (
+    find_gold_button,
     find_red_badges,
-    is_gold_button,
+    hsv_ratio,
     match_template,
     norm_to_rect,
     wait_ui_stable,
@@ -35,7 +36,8 @@ NORM_MAIL_DELETE_READ_BTN = (0.2401, 0.7546, 0.2484, 0.7750)
 NORM_SHOP_BOTTOM_BAR = (0.05, 0.91, 0.95, 0.99)
 NORM_SHOP_ZHENXUAN_BTN = (0.32, 0.935, 0.39, 0.975)
 NORM_SHOP_TAB_BAR = (0.32, 0.10, 0.99, 0.17)
-NORM_SHOP_DAILY_CARD = (0.49, 0.32, 0.63, 0.40)
+NORM_SHOP_DAILY_CARD = (0.48, 0.31, 0.64, 0.41)
+NORM_SHOP_DAILY_BTN = (0.5109, 0.3389, 0.6152, 0.3778)
 NORM_SHOP_DAILY_CONFIRM = (0.48, 0.58, 0.80, 0.76)
 NORM_ACTIVE_DAILY_TAB = (0.4104, 0.0296, 0.4500, 0.0537)
 NORM_ACTIVE_WEEKLY_TAB = (0.5500, 0.0315, 0.5891, 0.0537)
@@ -139,7 +141,12 @@ class _DailyHelper:
         if delay > 0:
             time.sleep(delay)
 
-    def click_norm(self, norm_box: tuple[float, float, float, float], img: np.ndarray, delay: float = 0.35) -> None:
+    def click_norm(
+        self,
+        norm_box: tuple[float, float, float, float],
+        img: np.ndarray,
+        delay: float = 0.35,
+    ) -> None:
         cx, cy = rect_center(norm_to_rect(img, norm_box))
         self.click(cx, cy, delay=delay)
 
@@ -153,7 +160,11 @@ class _DailyHelper:
             time.sleep(delay)
 
     def dismiss_claim_popup(self, img: np.ndarray) -> bool:
-        hit = ocr_find_text(img, ("点击空白", "获得物品", "恭喜获得", "点击继续"), (0.25, 0.72, 0.75, 0.96))
+        hit = ocr_find_text(
+            img,
+            ("点击空白", "获得物品", "恭喜获得", "点击继续"),
+            (0.25, 0.72, 0.75, 0.96),
+        )
         if hit:
             logger.info("关闭领奖/提示弹窗: %s", hit[0])
             self.click_norm(NORM_BOTTOM_BLANK, img, delay=0.4)
@@ -170,13 +181,30 @@ class _DailyHelper:
                 continue
             in_sub_ui = ocr_find_text(
                 img,
-                ("全部领取", "邮件", "商城", "活跃", "委托", "通行证", "纪行", "设置", "背包", "日常活跃", "周常活跃", "家园中枢", "建筑管理"),
-                (0.0, 0.0, 1.0, 0.25),
-                exclude=(),
+                (
+                    "全部领取",
+                    "邮件",
+                    "商城",
+                    "活跃",
+                    "委托",
+                    "通行证",
+                    "纪行",
+                    "设置",
+                    "背包",
+                    "日常活跃",
+                    "周常活跃",
+                    "家园中枢",
+                    "建筑管理",
+                ),
+                # y1=0.023 避开顶部 4..28px 的 MaaAP 单行悬浮条与左上 MangoHud，同时显式排除 MaaAP 标识
+                (0.0, 0.023, 1.0, 0.25),
+                exclude=("MaaAP",),
             )
             if not in_sub_ui:
                 return
-            logger.info("回到主界面: 检测到 [%s]，按 ESC (step=%d)", in_sub_ui[0], step + 1)
+            logger.info(
+                "回到主界面: 检测到 [%s]，按 ESC (step=%d)", in_sub_ui[0], step + 1
+            )
             self.press_key("esc", delay=0.55)
             if self.dry_run:
                 break
@@ -185,8 +213,12 @@ class _DailyHelper:
 class ReturnHomeAction(CustomAction):
     """尝试关闭弹窗并按 ESC 回到大世界/主界面。"""
 
-    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
-        params = json.loads(argv.custom_action_param) if argv.custom_action_param else {}
+    def run(
+        self, context: Context, argv: CustomAction.RunArg
+    ) -> CustomAction.RunResult:
+        params = (
+            json.loads(argv.custom_action_param) if argv.custom_action_param else {}
+        )
         dry_run = bool(params.get("dry_run", False))
         max_steps = int(params.get("max_steps", 4))
         helper = _DailyHelper(context, dry_run=dry_run)
@@ -196,9 +228,14 @@ class ReturnHomeAction(CustomAction):
                 break
             img = helper.grab()
             # 优先使用 1ms 模板匹配识别标题页「开始旅程」，免去 OCR
-            start_tpl = match_template(img, "title_start_label", (0.35, 0.72, 0.65, 0.90), threshold=0.78)
+            start_tpl = match_template(
+                img, "title_start_label", (0.35, 0.72, 0.65, 0.90), threshold=0.78
+            )
             if start_tpl:
-                logger.info("模板匹配到标题页「开始旅程」(score=%.2f)，点击进入游戏", start_tpl[0])
+                logger.info(
+                    "模板匹配到标题页「开始旅程」(score=%.2f)，点击进入游戏",
+                    start_tpl[0],
+                )
                 helper.click(*start_tpl[1], delay=1.0)
                 if dry_run:
                     break
@@ -208,13 +245,26 @@ class ReturnHomeAction(CustomAction):
             # 检查是否已在菜单或二级界面（含“返回”“关闭”“商城”“邮件”“活跃”等）
             in_sub_ui = ocr_find_text(
                 img,
-                ("全部领取", "邮件", "商城", "活跃", "委托", "通行证", "纪行", "设置", "背包"),
-                (0.0, 0.0, 1.0, 0.25),
+                (
+                    "全部领取",
+                    "邮件",
+                    "商城",
+                    "活跃",
+                    "委托",
+                    "通行证",
+                    "纪行",
+                    "设置",
+                    "背包",
+                ),
+                (0.0, 0.023, 1.0, 0.25),
+                exclude=("已领取", "已领", "已购买", "已售罄", "级可领取", "MaaAP"),
             )
             if not in_sub_ui:
                 logger.info("未检测到二级菜单，视为已在主界面 (step=%d)", step)
                 return CustomAction.RunResult(success=True)
-            logger.info("检测到二级界面 [%s]，按 ESC 返回 (step=%d)", in_sub_ui[0], step + 1)
+            logger.info(
+                "检测到二级界面 [%s]，按 ESC 返回 (step=%d)", in_sub_ui[0], step + 1
+            )
             helper.press_key("esc", delay=0.5)
             if dry_run:
                 break
@@ -224,7 +274,9 @@ class ReturnHomeAction(CustomAction):
 class DailyClaimAction(CustomAction):
     """每日一键收菜：邮件 → 商城每日免费礼盒 → 日常/周常活跃 → 大月卡任务与奖励。"""
 
-    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+    def run(
+        self, context: Context, argv: CustomAction.RunArg
+    ) -> CustomAction.RunResult:
         cfg = DailyClaimConfig.from_json(argv.custom_action_param)
         helper = _DailyHelper(context, dry_run=cfg.dry_run)
         logger.info("开始每日收菜 | config=%s", cfg)
@@ -268,7 +320,9 @@ class DailyClaimAction(CustomAction):
         if delete_read:
             img = helper.grab()
             helper.click_norm(NORM_MAIL_DELETE_READ_BTN, img, delay=0.5)
-            confirm = ocr_find_text(helper.grab(), ("确定", "确认"), (0.45, 0.52, 0.72, 0.72))
+            confirm = ocr_find_text(
+                helper.grab(), ("确定", "确认"), (0.45, 0.52, 0.72, 0.72)
+            )
             if confirm:
                 helper.click(*confirm[1], delay=0.5)
 
@@ -283,7 +337,9 @@ class DailyClaimAction(CustomAction):
 
         # 1. 先点击下方「甄选星品」（未选中时为暗灰字且贴 NEW 角标，OCR 未命中时回退固定比例坐标）
         img = helper.grab()
-        bottom_tab = ocr_find_text(img, ("甄选星品", "甄选"), NORM_SHOP_BOTTOM_BAR, exclude=())
+        bottom_tab = ocr_find_text(
+            img, ("甄选星品", "甄选"), NORM_SHOP_BOTTOM_BAR, exclude=()
+        )
         if bottom_tab:
             logger.info("[日常:商城] 切换下方页签 -> %s", bottom_tab[0])
             helper.click(*bottom_tab[1], delay=0.7)
@@ -293,47 +349,122 @@ class DailyClaimAction(CustomAction):
 
         # 2. 再点击上方「限时珍藏」（支持右侧边缘截断为「限时珍」及向左轻滑查找）
         img = helper.grab()
-        top_tab = ocr_find_text(img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=())
+        top_tab = ocr_find_text(
+            img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=()
+        )
         if not top_tab:
             h, w = img.shape[:2]
             cy = int(0.135 * h)
-            helper.controller.post_swipe(int(0.85 * w), cy, int(0.45 * w), cy, 300).wait()
+            helper.controller.post_swipe(
+                int(0.85 * w), cy, int(0.45 * w), cy, 300
+            ).wait()
             time.sleep(0.5)
             img = helper.grab()
-            top_tab = ocr_find_text(img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=())
+            top_tab = ocr_find_text(
+                img, ("限时珍藏", "限时珍", "珍藏"), NORM_SHOP_TAB_BAR, exclude=()
+            )
         if top_tab:
             logger.info("[日常:商城] 切换上方页签 -> %s", top_tab[0])
-            helper.click(*top_tab[1], delay=0.7)
-            img = helper.grab()
+            helper.click(*top_tab[1], delay=0.55)
+            img = helper.wait_stable(NORM_SHOP_DAILY_CARD, timeout_sec=1.5)
 
-        # 3. 优先通过 HSV 金底按钮检测（<1ms，物理免疫黑底 ¥ 付费按钮），免去 OCR
-        if is_gold_button(img, NORM_SHOP_DAILY_CARD, min_ratio=0.45):
-            logger.info("[日常:商城] HSV 命中金底免费礼盒按钮，点击进入详情")
-            helper.click_norm(NORM_SHOP_DAILY_CARD, img, delay=0.8)
-            popup_img = helper.grab()
-            if is_gold_button(popup_img, NORM_SHOP_DAILY_CONFIRM, min_ratio=0.35):
-                logger.info("[日常:商城] HSV 命中详情页金底免费领取按钮，点击领取")
-                helper.click_norm(NORM_SHOP_DAILY_CONFIRM, popup_img, delay=0.8)
+        # 3. 通过连通域定位首格金底胶囊按钮（免疫搜索框背景稀释与黑灰底付费/已领按钮），未命中时用 OCR 兜底
+        card_gold = find_gold_button(img, NORM_SHOP_DAILY_CARD, min_fill_ratio=0.45)
+        card_pos: tuple[int, int] | None = None
+        if card_gold is not None:
+            fill, card_pos = card_gold
+            logger.info(
+                "[日常:商城] 命中首格金底「免费领取」按钮 @ (%d, %d) (fill=%.2f)，点击进入详情",
+                card_pos[0],
+                card_pos[1],
+                fill,
+            )
+        else:
+            free_ocr = ocr_find_text(
+                img,
+                ("免费领取",),
+                NORM_SHOP_DAILY_CARD,
+                exclude=("已领取", "已领", "已购买", "已售罄", "¥", "￥"),
+            )
+            if free_ocr is not None:
+                card_pos = free_ocr[1]
+                logger.info(
+                    "[日常:商城] OCR 命中首格「%s」@ (%d, %d)，点击进入详情",
+                    free_ocr[0],
+                    card_pos[0],
+                    card_pos[1],
+                )
+
+        if card_pos is not None:
+            helper.click(*card_pos, delay=0.6)
+            popup_img = helper.wait_stable(NORM_SHOP_DAILY_CONFIRM, timeout_sec=1.5)
+            popup_gold = find_gold_button(
+                popup_img, NORM_SHOP_DAILY_CONFIRM, min_fill_ratio=0.42
+            )
+            if popup_gold is not None:
+                p_fill, p_pos = popup_gold
+                logger.info(
+                    "[日常:商城] 命中详情弹窗金底「免费领取」按钮 @ (%d, %d) (fill=%.2f)，点击领取",
+                    p_pos[0],
+                    p_pos[1],
+                    p_fill,
+                )
+                helper.click(*p_pos, delay=0.8)
+            else:
+                confirm_ocr = ocr_find_text(
+                    popup_img,
+                    ("免费领取", "免费"),
+                    NORM_SHOP_DAILY_CONFIRM,
+                    exclude=("已领取", "已领", "已购买", "已售罄", "¥", "￥"),
+                )
+                if confirm_ocr is not None:
+                    logger.info(
+                        "[日常:商城] OCR 命中详情弹窗「%s」@ (%d, %d)，点击领取",
+                        confirm_ocr[0],
+                        confirm_ocr[1][0],
+                        confirm_ocr[1][1],
+                    )
+                    helper.click(*confirm_ocr[1], delay=0.8)
+                else:
+                    logger.warning(
+                        "[日常:商城] 已打开礼盒详情弹窗，但未定位到确认领取按钮"
+                    )
             helper.dismiss_claim_popup(helper.grab())
         else:
-            logger.info("[日常:商城] 首格非金底免费按钮（可能已领取）")
+            btn_gold_ratio = hsv_ratio(
+                img, NORM_SHOP_DAILY_BTN, (15, 60, 185), (38, 255, 255)
+            )
+            logger.info(
+                "[日常:商城] 首格未检测到金底「免费领取」按钮 (btn_gold_ratio=%.2f)，今日礼盒已领取",
+                btn_gold_ratio,
+            )
 
         helper.press_key("esc", delay=0.6)
 
     def _claim_active(self, helper: _DailyHelper) -> None:
-        logger.info("[日常:活跃] 按 F5 打开日常/周常活跃界面")
-        helper.press_key("f5", delay=0.9)
+        from maa_ap.ui_trigger import is_in_active_screen_fast
+
+        if not helper.dry_run and is_in_active_screen_fast(helper.grab()):
+            logger.info("[日常:活跃] 当前已在活跃界面，直接开始领取")
+        else:
+            logger.info("[日常:活跃] 按 F5 打开日常/周常活跃界面")
+            helper.press_key("f5", delay=0.9)
         if helper.dry_run:
             return
 
-        for label, tab_box in (("日常活跃", NORM_ACTIVE_DAILY_TAB), ("周常活跃", NORM_ACTIVE_WEEKLY_TAB)):
+        for label, tab_box in (
+            ("日常活跃", NORM_ACTIVE_DAILY_TAB),
+            ("周常活跃", NORM_ACTIVE_WEEKLY_TAB),
+        ):
             img = helper.grab()
             helper.click_norm(tab_box, img, delay=0.5)
             for _ in range(6):
                 img = helper.grab()
                 if helper.dismiss_claim_popup(img):
                     continue
-                claim_btn = ocr_find_text(img, ("领取", "一键领取"), NORM_ACTIVE_CLAIM_COL)
+                claim_btn = ocr_find_text(
+                    img, ("领取", "一键领取"), NORM_ACTIVE_CLAIM_COL
+                )
                 if claim_btn:
                     logger.info("[日常:%s] 点击 %s", label, claim_btn[0])
                     helper.click(*claim_btn[1], delay=0.45)
@@ -353,26 +484,38 @@ class DailyClaimAction(CustomAction):
                 h, w = cur.shape[:2]
                 chest_x = max(0, bx - int(round(0.015 * w)))
                 chest_y = min(h - 1, by + int(round(0.016 * h)))
-                logger.info("[日常:%s] 点击下方活跃度礼盒 @ (%d, %d)", label, chest_x, chest_y)
+                logger.info(
+                    "[日常:%s] 点击下方活跃度礼盒 @ (%d, %d)", label, chest_x, chest_y
+                )
                 helper.click(chest_x, chest_y, delay=0.6)
                 helper.dismiss_claim_popup(helper.grab())
 
         helper.press_key("esc", delay=0.6)
 
     def _claim_battle_pass(self, helper: _DailyHelper) -> None:
-        logger.info("[日常:大月卡] 按 F2 打开大月卡/通行证界面")
-        helper.press_key("f2", delay=0.9)
+        from maa_ap.ui_trigger import is_in_battle_pass_screen
+
+        if not helper.dry_run and is_in_battle_pass_screen(helper.grab()):
+            logger.info("[日常:游记] 当前已在游记界面，直接开始领取")
+        else:
+            logger.info("[日常:游记] 按 F2 打开游记/通行证界面")
+            helper.press_key("f2", delay=0.9)
         if helper.dry_run:
             return
 
-        for label, tab_box in (("任务", NORM_BP_TASK_TAB), ("奖励", NORM_BP_REWARD_TAB)):
+        for label, tab_box in (
+            ("任务", NORM_BP_TASK_TAB),
+            ("奖励", NORM_BP_REWARD_TAB),
+        ):
             img = helper.grab()
             helper.click_norm(tab_box, img, delay=0.5)
             for _ in range(3):
                 img = helper.grab()
                 if helper.dismiss_claim_popup(img):
                     continue
-                hit = ocr_find_text(img, ("一键领取", "全部领取", "领取"), NORM_BP_CLAIM_AREA)
+                hit = ocr_find_text(
+                    img, ("一键领取", "全部领取", "领取"), NORM_BP_CLAIM_AREA
+                )
                 if hit:
                     logger.info("[日常:大月卡-%s] 点击 %s", label, hit[0])
                     helper.click(*hit[1], delay=0.5)

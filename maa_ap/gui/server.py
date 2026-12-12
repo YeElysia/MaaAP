@@ -71,12 +71,16 @@ def _make_handler(runner: QueueRunner):
                 if self.path == "/api/config":
                     data = self._read_json()
                     saved = runner.update_config(data)
-                    self._send_json(HTTPStatus.OK, {"ok": True, "config": saved.to_dict()})
+                    self._send_json(
+                        HTTPStatus.OK, {"ok": True, "config": saved.to_dict()}
+                    )
                     return
 
                 if self.path == "/api/config/reset":
                     reset = runner.reset_config()
-                    self._send_json(HTTPStatus.OK, {"ok": True, "config": reset.to_dict()})
+                    self._send_json(
+                        HTTPStatus.OK, {"ok": True, "config": reset.to_dict()}
+                    )
                     return
 
                 if self.path == "/api/run":
@@ -106,13 +110,37 @@ def _make_handler(runner: QueueRunner):
                     self._send_json(HTTPStatus.OK, {"ok": started})
                     return
 
+                if self.path == "/api/mode":
+                    data = self._read_json()
+                    mode = str(data.get("mode", "")).strip()
+                    if not mode:
+                        raise ValueError("缺少 mode 参数")
+                    cfg = runner.set_runtime_mode(mode)
+                    self._send_json(
+                        HTTPStatus.OK, {"ok": True, "config": cfg.to_dict()}
+                    )
+                    return
+
+                if self.path == "/api/task/mark-done":
+                    data = self._read_json()
+                    task_id = str(data.get("task_id", "")).strip()
+                    if not task_id:
+                        raise ValueError("缺少 task_id 参数")
+                    cfg = runner.mark_done_now(task_id)
+                    self._send_json(
+                        HTTPStatus.OK, {"ok": True, "config": cfg.to_dict()}
+                    )
+                    return
+
                 if self.path == "/api/task/trigger-now":
                     data = self._read_json()
                     task_id = str(data.get("task_id", "")).strip()
                     if not task_id:
                         raise ValueError("缺少 task_id 参数")
                     cfg = runner.trigger_now(task_id)
-                    self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg.to_dict()})
+                    self._send_json(
+                        HTTPStatus.OK, {"ok": True, "config": cfg.to_dict()}
+                    )
                     return
 
                 if self.path == "/api/stop":
@@ -132,7 +160,9 @@ def _make_handler(runner: QueueRunner):
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             except Exception as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
+                )
 
     return MaaAPGuiHandler
 

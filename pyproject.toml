@@ -28,7 +28,7 @@ maa-ap = "maa_ap.cli:main"
 include = ["maa_ap*"]
 
 [tool.setuptools.package-data]
-"maa_ap.gui" = ["index.html"]
+"maa_ap.gui" = ["index.html", "hud.qml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

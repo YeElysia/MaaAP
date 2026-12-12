@@ -10,8 +10,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 不计入「每日仅跑一次」的持续性/路由型任务
-NON_ONCE_PER_DAY_TASKS: frozenset[str] = frozenset({"ReturnHomeMenu", "MillAuto", "ClearAllCommissions"})
+# 不计入「每日仅跑一次」的周期循环型/路由型任务（DailyClaim / SeedShop / CommissionDaily 按日记录一次）
+NON_ONCE_PER_DAY_TASKS: frozenset[str] = frozenset(
+    {"ReturnHomeMenu", "MillAuto", "CookAuto", "ClearAllCommissions"}
+)
 
 
 def game_day_key(now: dt.datetime | None = None, reset_hour: int = 4) -> str:
@@ -46,7 +48,9 @@ class DailyStateStore:
 
     def _save_raw(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
     def get_snapshot(self, now: dt.datetime | None = None) -> dict[str, Any]:
         return self._load_raw(now)
@@ -63,6 +67,12 @@ class DailyStateStore:
         ts = (now or dt.datetime.now()).strftime("%H:%M:%S")
         data["completed"][task_id] = ts
         self._save_raw(data)
+
+    def unmark_completed(self, task_id: str, now: dt.datetime | None = None) -> None:
+        data = self._load_raw(now)
+        if task_id in data["completed"]:
+            data["completed"].pop(task_id, None)
+            self._save_raw(data)
 
     def reset_today(self, now: dt.datetime | None = None) -> dict[str, Any]:
         data = {"day": game_day_key(now, self.reset_hour), "completed": {}}
